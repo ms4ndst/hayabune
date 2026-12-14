@@ -341,6 +341,22 @@ button.calrow {{ padding: 3px 6px; }}
 .field-label {{ color: {P['muted']}; font-size: 9pt; min-width: 64px; }}
 .compose textview {{ padding: 10px; border-radius: 8px; }}
 .compose-body {{ border: 1px solid {P['surface0']}; border-radius: 8px; }}
+.formatbar {{ padding: 2px 0; }}
+.formatbar button.fmt {{ padding: 2px 8px; min-height: 24px; font-size: 10.5pt; }}
+.formatbar separator {{ background-color: {P['surface1']}; min-width: 1px; margin-top: 5px; margin-bottom: 5px; }}
+checkbutton {{ color: {P['subtext']}; padding: 2px 0; }}
+checkbutton check {{
+  background-color: {P['crust']}; border: 1px solid {P['border']}; border-radius: 4px;
+  min-width: 14px; min-height: 14px; margin-right: 6px; color: {P['on_accent']};
+}}
+checkbutton check:checked {{ background-color: {P['accent']}; border-color: {P['accent']}; }}
+checkbutton:hover check {{ border-color: {P['accent']}; }}
+emoji-chooser, popover.emoji-picker > contents {{ background-color: {P['mantle']}; }}
+popover.emoji-picker entry {{ margin-bottom: 4px; }}
+popover.emoji-picker scrolledwindow {{ background-color: {P['mantle']}; }}
+popover.emoji-picker .emoji-toolbar button {{ min-width: 28px; }}
+popover.emoji-picker emoji {{ border-radius: 6px; }}
+popover.emoji-picker emoji:hover, popover.emoji-picker emoji:focus {{ background-color: {P['surface0']}; }}
 .attach-chip {{ background-color: {P['surface0']}; border-radius: 6px; padding: 2px 4px 2px 10px; color: {P['subtext']}; font-size: 9pt; }}
 
 /* ── help overlay ────────────────────────────────────────────── */

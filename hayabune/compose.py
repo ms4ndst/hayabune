@@ -1,35 +1,44 @@
-"""Compose / reply / forward window."""
+"""Compose / reply / forward window with a rich-text (HTML) editor."""
 import mimetypes
 import os
-from email.message import EmailMessage
-from email.utils import formataddr, formatdate, getaddresses, make_msgid
+from email.utils import formataddr
 
 from gi.repository import Gdk, GLib, Gtk
 
+from . import mime
+from .editor import FormatBar, RichEditor
 from .textutil import human_size
 from .widgets import button, clear, hbox, label, vbox
 
 
-def _addrs(lst):
-    return ", ".join(formataddr((n, a)) if n else a for n, a in lst)
+def signature_block(settings, kind):
+    """The signature as HTML for a message of this kind ('new' / 'reply' / 'forward')."""
+    sig = (settings.get("signature_html") or "").strip()
+    if not sig:
+        return ""
+    on = settings.get("signature_new", True) if kind == "new" else settings.get("signature_reply", True)
+    if not on:
+        return ""
+    return f'<div class="gmail_signature" data-smartmail="gmail_signature">-- <br>{sig}</div>'
 
 
 class Compose(Gtk.Window):
-    def __init__(self, win, to="", cc="", subject="", body="", in_reply_to="", references="",
-                 attachments=None, title="new message"):
+    def __init__(self, win, to="", cc="", subject="", body_html="", quote_html="", in_reply_to="",
+                 references="", attachments=None, title="new message", kind="new"):
         super().__init__(transient_for=win, title=f"Hayabune · {title}")
         self.win = win
         self.in_reply_to, self.references = in_reply_to, references
         self.attachments = list(attachments or [])  # (filename, ctype, bytes)
         self.sending = False
-        self.set_default_size(760, 640)
+        self.done = False
+        self.set_default_size(820, 700)
 
         bar = Gtk.HeaderBar()
         bar.set_title_widget(label(title.upper(), "view-title"))
         self.set_titlebar(bar)
 
         root = vbox(8, cls="compose")
-        frm = win.account_name and formataddr((win.account_name, win.me)) or win.me
+        frm = formataddr((win.account_name, win.me)) if win.account_name else win.me
         root.append(self._row("from", label(frm, "muted", ellipsize=True)))
         self.to = self._entry(to, "recipients, comma separated")
         root.append(self._row("to", self.to))
@@ -47,18 +56,16 @@ class Compose(Gtk.Window):
             srow.append(button("cc/bcc", "Show Cc and Bcc", "outlined", self._show_cc))
         root.append(srow)
 
-        self.body = Gtk.TextView()
-        self.body.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.body.set_top_margin(10)
-        self.body.set_left_margin(12)
-        self.body.set_right_margin(12)
-        self.body.set_bottom_margin(10)
-        self.body.get_buffer().set_text(body)
-        sc = Gtk.ScrolledWindow()
-        sc.set_child(self.body)
-        sc.set_vexpand(True)
-        sc.add_css_class("compose-body")
-        root.append(sc)
+        sig = signature_block(win.settings, kind)
+        start = body_html or "<div><br></div>"
+        initial = start + "<div><br></div>" + sig + (("<br>" + quote_html) if quote_html else "")
+        self.editor = RichEditor(win.palette, initial, placeholder="write your message…", remote_images=True)
+        self.fmt = FormatBar(self.editor, self, on_error=lambda m: self._say(m, "error"))
+        root.append(self.fmt)
+        frame = vbox(0, self.editor, cls="compose-body")
+        frame.set_vexpand(True)
+        frame.set_overflow(Gtk.Overflow.HIDDEN)
+        root.append(frame)
 
         self.att_box = Gtk.FlowBox()
         self.att_box.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -67,7 +74,8 @@ class Compose(Gtk.Window):
         self._draw_atts()
 
         foot = hbox(8)
-        self.hint = label("ctrl+enter send  ·  ctrl+s save draft  ·  esc close", "hints", hexpand=True)
+        self.hint = label("ctrl+enter send  ·  ctrl+s save draft  ·  ctrl+. emoji  ·  esc close",
+                          "hints", hexpand=True)
         foot.append(self.hint)
         foot.append(button("  attach", "Attach files", "outlined", self._attach))
         foot.append(button("discard", None, "danger", self.close))
@@ -77,12 +85,20 @@ class Compose(Gtk.Window):
         self.set_child(root)
 
         keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._key)
         self.add_controller(keys)
-        GLib.idle_add(lambda: ((self.body if to else self.to).grab_focus(), False)[1])
-        if to:
-            buf = self.body.get_buffer()
-            buf.place_cursor(buf.get_start_iter())
+        self.connect("close-request", self._close_request)
+        self._baseline = None
+        self.editor.get_html(lambda h: setattr(self, "_baseline", h))  # runs once loaded
+        GLib.timeout_add(250, self._initial_focus, bool(to))
+
+    def _initial_focus(self, has_to):
+        if has_to:
+            self.editor.focus(at_start=True)
+        else:
+            self.to.grab_focus()
+        return False
 
     def _row(self, name, widget):
         r = hbox(8)
@@ -113,7 +129,9 @@ class Compose(Gtk.Window):
         if keyval == Gdk.KEY_Escape:
             self.close()
             return True
-        return False
+        if isinstance(self.get_focus(), Gtk.Text):
+            return False  # entries have their own ctrl+. emoji picker
+        return self.fmt.handle_key(keyval, state)
 
     # attachments
     def _attach(self):
@@ -150,31 +168,12 @@ class Compose(Gtk.Window):
         self._draw_atts()
 
     # building + sending
-    def build(self):
-        buf = self.body.get_buffer()
-        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
-        msg = EmailMessage()
-        msg["From"] = formataddr((self.win.account_name, self.win.me)) if self.win.account_name else self.win.me
-        to = getaddresses([self.to.get_text()])
-        cc = getaddresses([self.cc.get_text()])
-        bcc = getaddresses([self.bcc.get_text()])
-        if to:
-            msg["To"] = _addrs(to)
-        if cc and any(a for _n, a in cc):
-            msg["Cc"] = _addrs(cc)
-        if bcc and any(a for _n, a in bcc):
-            msg["Bcc"] = _addrs(bcc)
-        msg["Subject"] = self.subject.get_text()
-        msg["Date"] = formatdate(localtime=True)
-        msg["Message-ID"] = make_msgid(domain=self.win.me.split("@")[-1] if "@" in self.win.me else None)
-        if self.in_reply_to:
-            msg["In-Reply-To"] = self.in_reply_to
-            msg["References"] = (self.references + " " + self.in_reply_to).strip()
-        msg.set_content(text)
-        for name, ctype, data in self.attachments:
-            maintype, _, subtype = ctype.partition("/")
-            msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=name)
-        return msg, [a for _n, a in to + cc + bcc if a]
+    def _build(self, html):
+        sender = formataddr((self.win.account_name, self.win.me)) if self.win.account_name else self.win.me
+        domain = self.win.me.split("@")[-1] if "@" in self.win.me else None
+        return mime.build(sender, self.to.get_text(), self.cc.get_text(), self.bcc.get_text(),
+                          self.subject.get_text(), html, self.attachments,
+                          self.in_reply_to, self.references, domain)
 
     def _say(self, text, cls=""):
         self.hint.set_text(text)
@@ -186,16 +185,22 @@ class Compose(Gtk.Window):
     def send(self):
         if self.sending:
             return
-        msg, rcpts = self.build()
+        self.sending = True
+        self.send_btn.set_sensitive(False)
+        self.editor.get_html(self._send_html)
+
+    def _send_html(self, html):
+        msg, rcpts = self._build(html)
         if not rcpts:
+            self.sending = False
+            self.send_btn.set_sensitive(True)
             self._say("add at least one recipient", "error")
             self.to.grab_focus()
             return
-        self.sending = True
-        self.send_btn.set_sensitive(False)
         self._say("sending…")
 
         def done(_r):
+            self.done = True
             self.win.flash("message sent ")
             self.destroy()
 
@@ -205,9 +210,49 @@ class Compose(Gtk.Window):
             self._say(f"send failed: {e}", "error")
         self.win.smtp.run(self.win.mail.send, msg, done=done, error=fail)
 
-    def save_draft(self):
-        msg, _r = self.build()
-        self._say("saving draft…")
-        self.win.imap.run(self.win.mail.save_draft, msg.as_bytes(),
-                          done=lambda _r: self._say("draft saved ", "status"),
-                          error=lambda e: self._say(f"draft failed: {e}", "error"))
+    def save_draft(self, then_close=False):
+        def got(html):
+            msg, _r = self._build(html)
+            self._say("saving draft…")
+
+            def saved(_r):
+                self._say("draft saved ", "status")
+                if then_close:
+                    self.done = True
+                    self.win.flash("draft saved")
+                    self.destroy()
+            self.win.imap.run(self.win.mail.save_draft, msg.as_bytes(), done=saved,
+                              error=lambda e: self._say(f"draft failed: {e}", "error"))
+        self.editor.get_html(got)
+
+    # closing: never lose a written message silently
+    def _close_request(self, _w):
+        if self.done:
+            return False
+
+        def got(html):
+            untouched = html == self._baseline and not self.attachments
+            if untouched or (mime.is_blank(html) and not self.attachments):
+                self.done = True
+                self.destroy()
+                return
+            d = Gtk.AlertDialog()
+            d.set_message("Discard this message?")
+            d.set_detail("You can keep it as a draft in Gmail instead.")
+            d.set_buttons(["Keep editing", "Save draft", "Discard"])
+            d.set_cancel_button(0)
+            d.set_default_button(1)
+
+            def chosen(dialog, res):
+                try:
+                    i = dialog.choose_finish(res)
+                except GLib.Error:
+                    return
+                if i == 1:
+                    self.save_draft(then_close=True)
+                elif i == 2:
+                    self.done = True
+                    self.destroy()
+            d.choose(self, None, chosen)
+        self.editor.get_html(got)
+        return True

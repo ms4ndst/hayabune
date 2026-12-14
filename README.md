@@ -52,8 +52,17 @@ sway setups can install Hayabune for you (they ask at the start).
 
 - Conversations, labels, unread counts, stars, archive, trash, spam, read/unread.
 - Gmail search syntax in the top bar: `from:ada has:attachment newer_than:7d`.
+- Rich HTML composer: bold, italic, underline, strikethrough, lists, quotes,
+  links (`ctrl+k`), inline images, and emoji (`ctrl+.` or the picker). Messages
+  go out as HTML with a plain-text alternative. Embedded images become inline
+  attachments, so Gmail shows them. Replies quote the original with its
+  formatting, Gmail-style; remote images in the quote don't load while you write.
 - Compose, reply, reply all and forward (forward keeps attachments), file
-  attachments, and drafts saved to Gmail.
+  attachments, and drafts saved to Gmail. Closing a message you've written asks
+  whether to keep it as a draft.
+- Email signature (settings, `,`): format it, add a logo, or paste the
+  signature you use in Gmail. Choose whether it goes on new messages,
+  replies and forwards.
 - New-mail desktop notifications. The inbox loads instantly from a local cache
   (`~/.cache/hayabune`, readable only by you).
 - Safe HTML mail: each message renders in a sandboxed frame with scripts off.
@@ -76,6 +85,7 @@ sway setups can install Hayabune for you (they ask at the start).
 | `!` | spam | `g i/s/t/d/a` | inbox, starred, sent, drafts, all |
 | `g c` | calendar | `h` `l` `t` `n` | calendar: prev, next, today, new |
 | `ctrl+r` | sync | `?` | all keys |
+| `,` | settings (signature) | `ctrl+.` / `ctrl+k` | compose: emoji / link |
 
 ## Theming
 
@@ -128,6 +138,9 @@ hayabune/
   mailview.py  conversation list + reader
   calview.py   week view, mini month, event popovers
   compose.py   compose window
+  editor.py    rich-text editor (WebKit contenteditable) + format bar
+  mime.py      outgoing message: HTML + plain text, inline images
+  settings.py  settings window (signature)
   sidebar.py   navigation, labels, next up
   demo.py      offline sample data (--demo)
 ```

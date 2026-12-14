@@ -67,3 +67,77 @@ def human_size(n):
         if n < 1024 or unit == "GB":
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
+
+
+# ── sanitizing received HTML before it goes into the composer ─────────────
+_DROP = {"script", "style", "head", "title", "meta", "link", "base", "iframe", "frame",
+         "frameset", "object", "embed", "applet", "form", "input", "button", "select",
+         "textarea", "svg", "math", "template", "noscript"}
+_VOID = {"br", "hr", "img", "col", "area", "wbr"}
+_URL_ATTRS = {"href", "src", "background", "action", "poster", "srcset"}
+
+
+class _Sanitizer(HTMLParser):
+    def __init__(self, park_remote):
+        super().__init__(convert_charrefs=False)
+        self.out, self.skip, self.park = [], 0, park_remote
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _DROP:
+            if tag not in _VOID:
+                self.skip += 1
+            return
+        if self.skip or tag in ("html", "body"):
+            return
+        keep = []
+        for k, v in attrs:
+            k = k.lower()
+            v = v or ""
+            if k.startswith("on") or k in ("srcset", "formaction"):
+                continue
+            if k in _URL_ATTRS and re.match(r"\s*(javascript|vbscript|data:text/html)", v, re.I):
+                continue
+            if k == "style" and re.search(r"expression\(|javascript:|url\(\s*['\"]?\s*https?:", v, re.I):
+                continue
+            if self.park and tag == "img" and k == "src" and re.match(r"\s*https?:", v, re.I):
+                k = "data-hb-src"  # remote image: not loaded while composing, restored on send
+            keep.append(f' {k}="{_html.escape(v, quote=True)}"')
+        self.out.append(f"<{tag}{''.join(keep)}>")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag in _DROP:
+            self.skip = max(0, self.skip - 1)
+            return
+        if self.skip or tag in ("html", "body") or tag in _VOID:
+            return
+        self.out.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(_html.escape(data, quote=False))
+
+    def handle_entityref(self, name):
+        if not self.skip:
+            self.out.append(f"&{name};")
+
+    def handle_charref(self, name):
+        if not self.skip:
+            self.out.append(f"&#{name};")
+
+
+def sanitize_html(h, park_remote=True):
+    """Body content of an email, safe to place inside our editor page."""
+    p = _Sanitizer(park_remote)
+    try:
+        p.feed(h or "")
+        p.close()
+    except Exception:
+        return _html.escape(html_to_text(h)).replace("\n", "<br>")
+    return "".join(p.out)
+
+
+def text_to_html(t):
+    return linkify(t or "").replace("\n", "<br>")

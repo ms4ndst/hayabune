@@ -47,6 +47,8 @@ HELP = [
     ("n", "calendar: new event (quick add)"),
     ("ctrl+enter", "compose: send"),
     ("ctrl+s", "compose: save draft"),
+    (",", "settings (signature)"),
+    ("ctrl+. / ctrl+k", "compose: emoji / link"),
     ("?", "show this help"),
 ]
 
@@ -104,6 +106,7 @@ class Window(Gtk.ApplicationWindow):
         compose.set_margin_top(6)
         compose.set_margin_bottom(6)
         header.pack_start(compose)
+        header.pack_end(button("\uf013", "Settings  (,)", "icon", self.open_settings))
         header.pack_end(button("", "Sync now  (ctrl+r)", "icon", self.refresh))
         self.set_titlebar(header)
 
@@ -409,22 +412,35 @@ class Window(Gtk.ApplicationWindow):
     def compose(self, **kw):
         Compose(self, **kw).present()
 
+    def _original_html(self, m):
+        """The message body as safe HTML for quoting or forwarding."""
+        from .render import _inline_cids
+        from .textutil import sanitize_html, text_to_html
+        if m.html:
+            return sanitize_html(_inline_cids(m))  # cid: images become data: and are re-sent inline
+        return text_to_html(m.text)
+
     def compose_from(self, cmd, m):
+        import html as _h
         me = self.me.lower()
         subj = m.subject or ""
         when = m.date.strftime("%a %d %b %Y at %H:%M")
+        sender = _h.escape(f"{m.from_name} <{m.from_email}>" if m.from_name else m.from_email)
+        original = self._original_html(m)
         if cmd == "forward":
             subj = subj if re.match(r"(?i)fwd?:", subj) else "Fwd: " + subj
-            head = (f"\n\n---------- Forwarded message ----------\nFrom: {m.from_name} <{m.from_email}>\n"
-                    f"Date: {when}\nSubject: {m.subject}\n"
-                    f"To: {', '.join(a for _n, a in m.to)}\n\n")
-            self.compose(subject=subj, body=head + m.body_text,
+            to = _h.escape(", ".join(a for _n, a in m.to))
+            quote = ('<div class="gmail_quote">---------- Forwarded message ---------<br>'
+                     f"From: <b>{sender}</b><br>Date: {when}<br>Subject: {_h.escape(m.subject)}<br>"
+                     f"To: {to}<br><br>{original}</div>")
+            self.compose(subject=subj, quote_html=quote, kind="forward",
                          attachments=[(a.filename, a.ctype, a.data) for a in m.attachments],
                          title="forward")
             return
         subj = subj if re.match(r"(?i)re:", subj) else "Re: " + subj
-        quoted = "\n".join("> " + l for l in m.body_text.splitlines())
-        body = f"\n\nOn {when}, {m.from_name or m.from_email} wrote:\n{quoted}\n"
+        quote = (f'<div class="gmail_quote">On {when}, {sender} wrote:<br>'
+                 '<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;'
+                 f'padding-left:1ex">{original}</blockquote></div>')
         if m.from_email.lower() == me:
             to = [a for _n, a in m.to]
         else:
@@ -433,15 +449,26 @@ class Window(Gtk.ApplicationWindow):
         if cmd == "replyall":
             to += [a for _n, a in m.to if a.lower() != me and a not in to]
             cc = [a for _n, a in m.cc if a.lower() != me]
-        self.compose(to=", ".join(to), cc=", ".join(cc), subject=subj, body=body,
-                     in_reply_to=m.msgid, references=m.references,
+        self.compose(to=", ".join(to), cc=", ".join(cc), subject=subj, quote_html=quote,
+                     in_reply_to=m.msgid, references=m.references, kind="reply",
                      title="reply all" if cmd == "replyall" else "reply")
 
     def compose_mailto(self, uri):
+        from .textutil import text_to_html
         u = urllib.parse.urlparse(uri)
         qs = urllib.parse.parse_qs(u.query)
+        body = qs.get("body", [""])[0]
         self.compose(to=urllib.parse.unquote(u.path), subject=qs.get("subject", [""])[0],
-                     body=qs.get("body", [""])[0], cc=qs.get("cc", [""])[0])
+                     body_html=text_to_html(body) if body else "", cc=qs.get("cc", [""])[0])
+
+    def open_settings(self):
+        from .settings import SettingsWindow
+        if getattr(self, "_settings_win", None):
+            self._settings_win.present()
+            return
+        self._settings_win = SettingsWindow(self)
+        self._settings_win.connect("destroy", lambda *_: setattr(self, "_settings_win", None))
+        self._settings_win.present()
 
     # ── help overlay ────────────────────────────────────────────────────
     def _help(self):
@@ -506,6 +533,9 @@ class Window(Gtk.ApplicationWindow):
             return True
         if ch == "?":
             self.help.set_visible(True)
+            return True
+        if ch == ",":
+            self.open_settings()
             return True
         if ch == "c":
             self.compose()
