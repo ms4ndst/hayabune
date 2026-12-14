@@ -523,6 +523,14 @@ class Gmail:
     def unread_counts(self):
         def run(M):
             res = {}
+            # STATUS on the mailbox this session has open can return stale
+            # numbers (RFC 3501 6.3.10): leave it first, so the counts are Gmail's
+            if self.selected and "UNSELECT" in self.caps:  # (never CLOSE: it can expunge)
+                try:
+                    M.unselect()
+                except imaplib.IMAP4.error:
+                    pass
+                self.selected = None
             for view in ("inbox", "spam", "drafts"):
                 name = self.folder_for(view)
                 if not name:

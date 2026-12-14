@@ -24,7 +24,7 @@ def write(unread, nxt):
                         "end": nxt.end.isoformat(), "meet": nxt.meet or ""}
     if data == _last:
         return
-    _last = data
+    _last = dict(data)  # a copy: "written" below must not count as a change
     data["written"] = time.time()
     os.makedirs(os.path.dirname(PATH), mode=0o700, exist_ok=True)
     tmp = PATH + ".tmp"
