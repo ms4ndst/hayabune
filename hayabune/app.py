@@ -26,7 +26,9 @@ APP_ID = "dev.mgns.Hayabune"
 CONFIG = os.path.join(GLib.get_user_config_dir(), "hayabune")
 CACHE = os.path.join(GLib.get_user_cache_dir(), "hayabune")
 
-HINTS = "c compose  ·  / search  ·  e archive  ·  # trash  ·  s star  ·  r reply  ·  g c calendar  ·  ? keys"
+HINTS = "c compose  ·  / search  ·  e archive  ·  # trash  ·  l label  ·  z undo  ·  r reply  ·  g c calendar  ·  ? keys"
+UNDO_SECONDS = 6          # archive / trash / spam / move wait this long before they happen
+UNDO_SEND_SECONDS = 10    # and sending this long
 
 HELP = [
     ("j / k", "next / previous conversation"),
@@ -35,6 +37,8 @@ HELP = [
     ("# / delete", "move to trash"),
     ("!", "report spam"),
     ("s", "star / unstar"),
+    ("l / v", "labels / move to label"),
+    ("z", "undo archive, trash, move or send (for a few seconds)"),
     ("shift+u / shift+i", "mark unread / read"),
     ("r / a / f", "reply / reply all / forward"),
     ("c", "compose"),
@@ -44,10 +48,11 @@ HELP = [
     ("g i / s / t / d / a", "go to inbox / starred / sent / drafts / all mail"),
     ("g c", "go to calendar"),
     ("h / l / t", "calendar: previous week / next week / today"),
-    ("n", "calendar: new event (quick add)"),
+    ("n / shift+n", "calendar: quick add / new event form"),
+    ("w / m / d", "calendar: week / month / agenda"),
     ("ctrl+enter", "compose: send"),
     ("ctrl+s", "compose: save draft"),
-    (",", "settings (signature)"),
+    (",", "settings (signature, theme, reminders)"),
     ("ctrl+. / ctrl+k", "compose: emoji / link"),
     ("?", "show this help"),
 ]
@@ -70,11 +75,20 @@ class Window(Gtk.ApplicationWindow):
         self._g = False
         self._flash_id = 0
         self._prev_view = ("inbox", "Inbox")
+        self._pending = None      # (label, run, undo, timer id) of the action waiting out its undo window
+        self._reminded = set()
+        self.upcoming = []
+        self.idle = None
+        self.account = None
+        from .contacts import AddressBook
+        self.book = AddressBook("")
 
         if opts.demo:
             from .demo import DemoCal, DemoMail, ME
             self.me, self.account_name = ME, "You"
             self.mail, self.mail_poll, self.calendar = DemoMail(), DemoMail(), DemoCal()
+            self.book.entries = {a: {"name": n, "weight": w, "last": l}
+                                 for n, a, w, l in DemoMail().harvest_addresses()}
             self.start()
             return
         try:
@@ -91,6 +105,8 @@ class Window(Gtk.ApplicationWindow):
         self.account = acc
         self.me, self.account_name = acc.email, acc.name
         self.mail, self.mail_poll, self.calendar = Gmail(acc), Gmail(acc), GCal(acc)
+        from .contacts import AddressBook
+        self.book = AddressBook(acc.email)
         self.start()
 
     def start(self):
@@ -125,6 +141,9 @@ class Window(Gtk.ApplicationWindow):
         footer = hbox(14, cls="footer")
         self.status = label("", "status")
         footer.append(self.status)
+        self.undo_btn = button("\uf0e2  undo  (z)", "Undo", "undo", self.undo)
+        self.undo_btn.set_visible(False)
+        footer.append(self.undo_btn)
         self.hints = label(HINTS, "hints", hexpand=True, xalign=1, ellipsize=True)
         footer.append(self.hints)
 
@@ -148,8 +167,31 @@ class Window(Gtk.ApplicationWindow):
         GLib.timeout_add_seconds(300, lambda: (self.refresh_next_up(), True)[1])
         self._poll()
         self.refresh_next_up()
+        GLib.timeout_add_seconds(30, self._remind)
+        if not self.opts.demo:
+            from .gmail import IdleWatcher
+            # Gmail pushes inbox changes over IMAP IDLE; the 60 s poll stays as a fallback
+            self.idle = IdleWatcher(self.account, lambda: GLib.idle_add(self._idle_change))
+            self.idle.start()
+            if self.book.stale:
+                self.contacts = Worker("contacts")
+                from .gmail import Gmail
+
+                def harvest():
+                    g = Gmail(self.account)
+                    try:
+                        return self.book.refresh(g, self.account)
+                    finally:
+                        g.close()
+                self.contacts.run(harvest, done=self.book.set, error=lambda e: None)
+        if self.opts.compose:
+            GLib.idle_add(lambda: (self.compose_mailto(self.opts.compose), False)[1])
         if self.opts.view == "calendar":
             GLib.idle_add(lambda: (self._nav("calendar", "Calendar"), False)[1])
+
+    def _idle_change(self):
+        self._poll()
+        return False
 
     def _connected(self, info):
         self.sidebar.set_labels(info.get("labels", []))
@@ -314,7 +356,9 @@ class Window(Gtk.ApplicationWindow):
 
             def got(evs):
                 nxt = [e for e in evs if e.end > now and not e.all_day and e.my_status != "declined"]
+                self.upcoming = nxt
                 self.sidebar.set_next(nxt[0] if nxt else None)
+                self.write_status()
             self.cal.run(self.calendar.events, ids, now, now + timedelta(days=7), done=got,
                          error=lambda e: None)
         self.cal.run(self.calendar.calendars, done=got_cals, error=lambda e: None)
@@ -332,8 +376,86 @@ class Window(Gtk.ApplicationWindow):
                 if self.mail_page.view == "inbox" and self.stack.get_visible_child_name() == "mail":
                     self.mail_page.load(quiet=True)
             self.uidnext = nxt or self.uidnext
+            self.write_status()
         self.poll.run(self.mail_poll.unread_counts, done=done, error=lambda e: None)
         return True
+
+    def write_status(self):
+        """~/.cache/hayabune/status.json for the waybar module (bin/hayabune-waybar)."""
+        if self.opts.demo or self.opts.screenshot:
+            return
+        from . import status
+        nxt = self.upcoming[0] if self.upcoming else None
+        status.write(self.inbox_unread, nxt)
+
+    def _remind(self):
+        """Desktop notification a few minutes before each meeting."""
+        from datetime import datetime, timedelta
+        mins = int(self.settings.get("reminder_minutes", 5))
+        if mins <= 0:
+            return True
+        now = datetime.now().astimezone()
+        for e in self.upcoming:
+            key = (e.id, e.start.isoformat())
+            if key in self._reminded or e.start <= now - timedelta(minutes=1):
+                continue
+            if e.start - now <= timedelta(minutes=mins):
+                self._reminded.add(key)
+                left = max(0, round((e.start - now).total_seconds() / 60))
+                n = Gio.Notification.new(e.summary or "(no title)")
+                body = f"{'now' if left == 0 else f'in {left} min'} · {e.start:%H:%M}–{e.end:%H:%M}"
+                if e.location:
+                    body += f"\n{e.location}"
+                n.set_body(body)
+                n.set_icon(Gio.ThemedIcon.new("x-office-calendar-symbolic"))
+                n.set_priority(Gio.NotificationPriority.HIGH)
+                if e.meet:
+                    n.add_button_with_target("Join Meet", "app.open-uri", GLib.Variant("s", e.meet))
+                    n.set_default_action_and_target("app.open-uri", GLib.Variant("s", e.meet))
+                self.app.send_notification(f"remind-{e.id}", n)
+        if self.upcoming and self.upcoming[0].end < now:
+            self.refresh_next_up()
+        return True
+
+    # ── undo: actions wait a few seconds before they reach Gmail ────────
+    def defer(self, text, run, undo, seconds=UNDO_SECONDS):
+        self.flush()
+        tid = GLib.timeout_add_seconds(seconds, self._fire)
+        self._pending = (text, run, undo, tid)
+        self._status(f" {text}")
+        self.undo_btn.set_visible(True)
+
+    def _fire(self):
+        if self._pending:
+            _t, run, _u, _tid = self._pending
+            self._pending = None
+            self.undo_btn.set_visible(False)
+            run()
+        return False
+
+    def flush(self):
+        """Do the waiting action now (another action came, or the window closes)."""
+        if self._pending:
+            GLib.source_remove(self._pending[3])
+            self._fire()
+
+    def undo(self):
+        if not self._pending:
+            return
+        text, _run, undo, tid = self._pending
+        self._pending = None
+        GLib.source_remove(tid)
+        self.undo_btn.set_visible(False)
+        undo()
+        self.flash(f"undone · {text.split(' ·')[0]}")
+
+    def send_with_undo(self, comp, msg):
+        def run():
+            self.flash("sending…")
+            self.smtp.run(self.mail.send, msg,
+                          done=lambda _r: (self.flash("message sent \uf00c"), comp.sent()),
+                          error=lambda e: comp.unsend(e))
+        self.defer("sending in 10 s", run, comp.unsend, UNDO_SEND_SECONDS)
 
     def _notify(self, sums):
         sums = [s for s in sums if s.unread]
@@ -366,26 +488,41 @@ class Window(Gtk.ApplicationWindow):
         folder, view, m = mp.folder, mp.view, self.mail
         done = lambda _r: None  # noqa: E731
         fail = lambda e: (self.error(e), mp.load())  # noqa: E731
+
+        def removing(text, op, *args, unread_delta=0):
+            """Take the conversation out of the list now; tell Gmail after the undo window."""
+            idx = mp.remove_current()
+            if unread_delta:
+                self.bump_unread(unread_delta)
+
+            def run():
+                self.imap.run(op, t.thrid, *args, done=lambda _r: None, error=fail)
+
+            def undo():
+                if idx is not None:
+                    mp.restore(t, idx)
+                if unread_delta:
+                    self.bump_unread(-unread_delta)
+            self.defer(f"{text} · z to undo", run, undo)
         if cmd == "archive":
-            if view == "inbox":
-                mp.remove_current()
-            if t.unread and view == "inbox":
-                self.bump_unread(-1)
-            self.imap.run(m.archive, t.thrid, folder, done=lambda _r: self.flash("archived"), error=fail)
+            if view != "inbox":
+                self.imap.run(m.archive, t.thrid, folder, done=lambda _r: self.flash("archived"), error=fail)
+                return
+            removing("archived", m.archive, folder, unread_delta=-1 if t.unread else 0)
         elif cmd == "trash":
             if view == "trash":
                 return
-            mp.remove_current()
-            self.imap.run(m.trash, t.thrid, folder, done=lambda _r: self.flash("moved to trash"), error=fail)
+            removing("moved to trash", m.trash, folder, unread_delta=-1 if t.unread and view == "inbox" else 0)
         elif cmd == "spam":
             if view == "spam":
                 return
-            mp.remove_current()
-            self.imap.run(m.spam, t.thrid, folder, done=lambda _r: self.flash("reported as spam"), error=fail)
+            removing("reported as spam", m.spam, folder, unread_delta=-1 if t.unread and view == "inbox" else 0)
         elif cmd == "inbox":
             if view in ("trash", "spam"):
                 mp.remove_current()
             self.imap.run(m.move_to_inbox, t.thrid, folder, done=lambda _r: self.flash("moved to inbox"), error=fail)
+        elif cmd in ("label", "move"):
+            self.pick_label(t, cmd)
         elif cmd == "star":
             on = not t.starred
             for msg in (t.messages if not on else t.messages[-1:]):
@@ -400,6 +537,49 @@ class Window(Gtk.ApplicationWindow):
             if view == "inbox":
                 self.bump_unread(-1 if seen else 1)
             self.imap.run(m.set_seen, t.thrid, seen, folder, done=done, error=fail)
+
+    def pick_label(self, t, mode):
+        from .labels import LabelPicker
+        mp, m = self.mail_page, self.mail
+        anchor = mp.btn_label if mode == "label" else mp.btn_move
+        if not anchor.get_mapped():
+            anchor = mp.list.get_selected_row() or mp
+        fail = lambda e: (self.error(e), mp.load())  # noqa: E731
+        labels = self.sidebar.labels if getattr(self.sidebar, "labels", None) else []
+
+        def toggle(name, on):
+            for msg in t.messages:
+                if on and name not in msg.labels:
+                    msg.labels.append(name)
+                elif not on and name in msg.labels:
+                    msg.labels.remove(name)
+            self._redraw(t)
+            self.imap.run(m.set_label, t.thrid, name, on, mp.folder,
+                          done=lambda _r: self.flash(f"{'labelled' if on else 'removed'} {name}"), error=fail)
+
+        def move(name):
+            view, folder = mp.view, mp.folder
+            if view == name:
+                return
+            idx = mp.remove_current()
+
+            def run():
+                def go(M_unused=None):
+                    m.set_label(t.thrid, name, True, folder)
+                    if view == "inbox":
+                        m.archive(t.thrid, folder)
+                    elif view not in ("starred", "all", "sent", "drafts", "important", "search"):
+                        m.set_label(t.thrid, view, False, folder)
+                self.imap.run(go, done=lambda _r: None, error=fail)
+            self.defer(f"moved to {name} · z to undo", run,
+                       lambda: idx is not None and mp.restore(t, idx))
+
+        def create(name, then):
+            def made(labels):
+                self.sidebar.set_labels(labels)
+                (toggle(name, True) if then == "label" else move(name))
+            self.imap.run(m.create_label, name, done=made, error=self.error)
+        LabelPicker(anchor, labels, t.labels, mode, toggle, move, create).open()
 
     def _redraw(self, t):
         row = self.mail_page.row_for(t.thrid)
@@ -543,6 +723,9 @@ class Window(Gtk.ApplicationWindow):
         if ch == "/":
             self.search.grab_focus()
             return True
+        if ch == "z" and self._pending:
+            self.undo()
+            return True
         if cal:
             if ch == "h":
                 self.cal_page.shift(-7)
@@ -552,6 +735,10 @@ class Window(Gtk.ApplicationWindow):
                 self.cal_page.go_today()
             elif ch == "n":
                 self.cal_page.focus_quick()
+            elif ch == "N":
+                self.cal_page.new_event()
+            elif ch in ("w", "m", "d"):
+                self.cal_page.set_mode({"w": "week", "m": "month", "d": "agenda"}[ch])
             else:
                 return False
             return True
@@ -572,6 +759,10 @@ class Window(Gtk.ApplicationWindow):
             self.act("spam")
         elif ch == "s":
             self.act("star")
+        elif ch == "l":
+            self.act("label")
+        elif ch == "v":
+            self.act("move")
         elif ch == "U":
             self.act("unread")
         elif ch == "I":
@@ -592,18 +783,22 @@ class Window(Gtk.ApplicationWindow):
         if hasattr(self, "mail_page"):
             self.mail_page.retheme(p)
             if self.stack.get_visible_child_name() == "calendar":
-                self.cal_page._draw_week()
+                self.cal_page.draw()
 
     def do_close_request(self):
+        waiting = bool(self._pending)
+        self.flush()  # an action in its undo window still happens
+        if self.idle:
+            self.idle.stop()
         for w in (self.imap, self.poll, self.smtp, self.cal):
-            w.shutdown()
+            w.shutdown(wait=waiting)
         return False
 
 
 class App(Gtk.Application):
     def __init__(self, opts):
         super().__init__(application_id=APP_ID if not opts.demo else APP_ID + ".Demo",
-                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.opts = opts
         self.win = None
 
@@ -616,6 +811,12 @@ class App(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_USER)
         self.watcher = theme.Watcher(self._retheme)
+        act = Gio.SimpleAction.new("open-uri", GLib.VariantType.new("s"))
+        act.connect("activate", lambda _a, v: Gio.AppInfo.launch_default_for_uri(v.get_string(), None))
+        self.add_action(act)
+        show = Gio.SimpleAction.new("show", None)
+        show.connect("activate", lambda *_: self.activate())
+        self.add_action(show)
 
     def _retheme(self, p):
         self.palette = p
@@ -623,6 +824,19 @@ class App(Gtk.Application):
         self.css.load_from_string(theme.css_full(p))
         if self.win:
             self.win.retheme(p)
+
+    def do_command_line(self, cmdline):
+        """Also runs in the first instance when a second `hayabune mailto:...` starts."""
+        args = cmdline.get_arguments()[1:]
+        uri = next((a for a in args if a.lower().startswith("mailto:")), None)
+        if self.win and uri and hasattr(self.win, "mail"):
+            self.win.present()
+            self.win.compose_mailto(uri)
+            return 0
+        if uri:
+            self.opts.compose = uri
+        self.activate()
+        return 0
 
     def do_activate(self):
         if not self.win:
@@ -658,6 +872,8 @@ def main(argv=None):
     ap.add_argument("--screenshot", metavar="PNG", help=argparse.SUPPRESS)
     ap.add_argument("--open", type=int, nargs="?", const=0, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--delay", type=int, default=2500, help=argparse.SUPPRESS)
+    ap.add_argument("uri", nargs="?", help="a mailto: link to compose")
     opts = ap.parse_args(argv)
+    opts.compose = opts.uri if opts.uri and opts.uri.lower().startswith("mailto:") else None
     app = App(opts)
-    return app.run([sys.argv[0]])
+    return app.run([sys.argv[0]] + ([opts.compose] if opts.compose else []))

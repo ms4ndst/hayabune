@@ -92,6 +92,7 @@ class Sidebar(Gtk.Box):
         return r
 
     def set_labels(self, labels):
+        self.labels = list(labels)
         for k in [k for k, r in self.rows.items() if r.get_parent() is self.labels_list]:
             del self.rows[k]
         clear(self.labels_list)

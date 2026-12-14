@@ -189,6 +189,7 @@ class Message:
     inline: dict = field(default_factory=dict)  # cid -> (ctype, bytes)
     unread: bool = False
     starred: bool = False
+    invite: dict = None  # parsed text/calendar REQUEST, if the mail is an invitation
 
     @property
     def body_text(self):
@@ -318,10 +319,22 @@ def _snippet(header_bytes, text_bytes):
 def parse_full(uid, raw, flags=()):
     msg = email.message_from_bytes(raw, policy=policy.default)
     html, text, atts, inline = "", "", [], {}
+    invite = None
     for part in msg.walk():
         if part.is_multipart():
             continue
         ctype = part.get_content_type()
+        if ctype == "text/calendar" and invite is None:
+            try:
+                from .ics import parse_invite
+                raw_ics = part.get_payload(decode=True) or b""
+                cal = parse_invite(raw_ics.decode(part.get_content_charset() or "utf-8", "replace"))
+                if cal and cal["METHOD"] in ("REQUEST", "PUBLISH"):
+                    invite = cal
+            except Exception:
+                pass
+            if not part.get_filename():
+                continue
         disp = part.get_content_disposition()
         fname = part.get_filename()
         cid = (part.get("Content-ID") or "").strip("<> ")
@@ -350,7 +363,7 @@ def parse_full(uid, raw, flags=()):
         reply_to=_addr(msg["Reply-To"])[1] if msg["Reply-To"] else "",
         date=_date(msg), references=(msg["References"] or "").strip(),
         html=html or "", text=text or "", attachments=atts, inline=inline,
-        unread="\\Seen" not in flags, starred="\\Flagged" in flags,
+        unread="\\Seen" not in flags, starred="\\Flagged" in flags, invite=invite,
     )
 
 
@@ -482,8 +495,9 @@ class Gmail:
                     snippet=_snippet(hb, tb), has_att=has_att))
         return out
 
-    def list_view(self, view, limit=LIST_LIMIT, query=None):
-        """Threads for a mailbox view or a Gmail search ("from:x has:attachment")."""
+    def list_view(self, view, limit=LIST_LIMIT, query=None, before=None):
+        """Threads for a mailbox view or a Gmail search ("from:x has:attachment").
+        With before=<uid>, the next page of older messages."""
         def run(M):
             if query:
                 self._select(M, self.folders.get("\\All", "INBOX"), readonly=True)
@@ -497,9 +511,13 @@ class Gmail:
                 typ, data = M.uid("SEARCH", "ALL")
             uids = [int(x) for x in (data[0] or b"").split()]
             total = len(uids)
-            uids = uids[-limit:]
-            sums = self._fetch_summaries(M, uids)
-            return {"threads": group_threads(sums), "total": total, "folder": self.selected[0]}
+            if before:
+                uids = [u for u in uids if u < before]
+            page, rest = uids[-limit:], uids[:-limit] if len(uids) > limit else []
+            sums = self._fetch_summaries(M, page)
+            return {"threads": group_threads(sums), "summaries": sums, "total": total,
+                    "folder": self.selected[0], "oldest": min(page) if page else None,
+                    "remaining": len(rest)}
         return self._call(run)
 
     def unread_counts(self):
@@ -622,6 +640,53 @@ class Gmail:
             return True
         return self._call(run)
 
+    def create_label(self, name):
+        def run(M):
+            typ, data = M.create(q(name))
+            if typ != "OK" and b"ALREADYEXISTS" not in b" ".join(d for d in data if isinstance(d, bytes)).upper():
+                raise imaplib.IMAP4.error(f"could not create label {name}: {data}")
+            self._load_folders()
+            return list(self.labels)
+        return self._call(run)
+
+    def harvest_addresses(self, sent=1500, received=1500):
+        """(name, email, weight, last_seen) from recent mail, for autocomplete.
+        People you write to weigh most; senders of mail you got count too."""
+        def run(M):
+            book = {}
+
+            def add(name, addr, w, when):
+                addr = (addr or "").strip().lower()
+                if "@" not in addr or addr == self.account.email.lower():
+                    return
+                if re.search(r"(no-?reply|do-?not-?reply|notifications?|mailer-daemon|bounce)", addr):
+                    return
+                e = book.setdefault(addr, {"name": "", "weight": 0, "last": ""})
+                e["weight"] += w
+                if name and not e["name"]:
+                    e["name"] = name
+                if when > e["last"]:
+                    e["last"] = when
+            for role, fields, n, w in (("\\Sent", "TO CC", sent, 3), ("INBOX", "FROM", received, 1)):
+                name = self.folders.get(role) if role != "INBOX" else "INBOX"
+                if not name:
+                    continue
+                self._select(M, name, readonly=True)
+                typ, data = M.uid("SEARCH", "ALL")
+                uids = [int(x) for x in (data[0] or b"").split()][-n:]
+                for i in range(0, len(uids), 500):
+                    chunk = ",".join(map(str, uids[i:i + 500]))
+                    typ, data = M.uid("FETCH", chunk, f"(BODY.PEEK[HEADER.FIELDS ({fields} DATE)])")
+                    for rec in _parse_fetch(data):
+                        hb = next(iter(rec["lit"].values()), b"")
+                        h = email.message_from_bytes(hb, policy=policy.compat32)
+                        when = _date(h).isoformat()
+                        for f in fields.split():
+                            for nm, ad in getaddresses([dh(v) for v in h.get_all(f, [])]):
+                                add(nm.strip().strip('"'), ad, w, when)
+            return [(v["name"], k, v["weight"], v["last"]) for k, v in book.items()]
+        return self._call(run)
+
     def close(self):
         try:
             if self.M:
@@ -646,3 +711,41 @@ class Gmail:
             except Exception:
                 pass
         return True
+
+
+class IdleWatcher(threading.Thread):
+    """Keeps an IMAP IDLE session on INBOX so Gmail pushes changes instantly.
+    Calls on_change() (from this thread) whenever the mailbox changes."""
+
+    RENEW = 9 * 60  # re-issue IDLE well before servers drop it
+
+    def __init__(self, account, on_change):
+        super().__init__(daemon=True, name="imap-idle")
+        self.account, self.on_change = account, on_change
+        self._stop = threading.Event()
+
+    def stop(self):
+        self._stop.set()
+
+    def run(self):
+        import time
+        backoff = 5
+        while not self._stop.is_set():
+            g = Gmail(self.account)
+            try:
+                g._connect()
+                g.M.select("INBOX", readonly=True)
+                backoff = 5
+                while not self._stop.is_set():
+                    with g.M.idle(duration=self.RENEW) as idler:
+                        for typ, _data in idler:
+                            if typ in ("EXISTS", "EXPUNGE", "FETCH", "RECENT"):
+                                self.on_change()
+                            if self._stop.is_set():
+                                break
+            except Exception as e:  # network drop, token refresh, sleep/resume
+                print("idle:", e.__class__.__name__, e)
+            finally:
+                g.close()
+            self._stop.wait(backoff)
+            backoff = min(backoff * 2, 300)

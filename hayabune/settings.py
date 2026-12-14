@@ -1,5 +1,9 @@
-"""Settings window: the email signature."""
+"""Settings window: signature, theme, meeting reminders, default mail app."""
+import subprocess
+
 from gi.repository import Gdk, GLib, Gtk
+
+from . import theme
 
 from .editor import FormatBar, RichEditor
 from .widgets import Fieldset, button, hbox, label, vbox
@@ -9,7 +13,7 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, win):
         super().__init__(transient_for=win, title="Hayabune · settings")
         self.win = win
-        self.set_default_size(760, 560)
+        self.set_default_size(760, 680)
         bar = Gtk.HeaderBar()
         bar.set_title_widget(label("SETTINGS", "view-title"))
         self.set_titlebar(bar)
@@ -35,6 +39,7 @@ class SettingsWindow(Gtk.Window):
         sig = Fieldset("signature", body)
         sig.set_vexpand(True)
         root.append(sig)
+        root.append(Fieldset("general", self._general()))
 
         foot = hbox(8)
         self.hint = label("ctrl+s save  ·  esc close", "hints", hexpand=True)
@@ -53,6 +58,70 @@ class SettingsWindow(Gtk.Window):
         self._closing = False
         self.editor.get_html(lambda h: setattr(self, "_saved", h))  # baseline, once loaded
         GLib.timeout_add(250, lambda: (self.editor.focus(at_start=False), False)[1])
+
+    def _general(self):
+        grid = Gtk.Grid(column_spacing=14, row_spacing=10)
+        # theme: applies at once (config.toml is watched)
+        self.themes = theme.available()
+        cur = theme.selected()
+        if cur not in self.themes:
+            self.themes.append(cur)
+        names = [t + ("  (desktop rice)" if t == "rice" else "") for t in self.themes]
+        dd = Gtk.DropDown.new_from_strings(names)
+        dd.set_selected(self.themes.index(cur))
+        dd.connect("notify::selected", self._theme_changed)
+        grid.attach(label("theme", "field-label"), 0, 0, 1, 1)
+        grid.attach(dd, 1, 0, 1, 1)
+        note = "follows your desktop" if cur == "rice" else ""
+        self.theme_note = label(note, "muted", hexpand=True)
+        grid.attach(self.theme_note, 2, 0, 1, 1)
+        # reminders
+        self.remind_opts = [0, 1, 5, 10, 15, 30]
+        rd = Gtk.DropDown.new_from_strings(["off"] + [f"{m} min before" for m in self.remind_opts[1:]])
+        cur_m = int(self.win.settings.get("reminder_minutes", 5))
+        rd.set_selected(self.remind_opts.index(cur_m) if cur_m in self.remind_opts else 2)
+        rd.connect("notify::selected", self._remind_changed)
+        grid.attach(label("reminders", "field-label"), 0, 1, 1, 1)
+        grid.attach(rd, 1, 1, 1, 1)
+        grid.attach(label("desktop notification before meetings, with a Join button", "muted"), 2, 1, 1, 1)
+        # default mail app
+        self.mailto_btn = button("make default", "Open mailto: links in Hayabune", "outlined", self._make_default)
+        self.mailto_note = label("", "muted")
+        grid.attach(label("mail links", "field-label"), 0, 2, 1, 1)
+        grid.attach(self.mailto_btn, 1, 2, 1, 1)
+        grid.attach(self.mailto_note, 2, 2, 1, 1)
+        self._check_default()
+        return grid
+
+    def _theme_changed(self, dd, _p):
+        name = self.themes[dd.get_selected()]
+        theme.set_selected(name)  # the theme watcher re-themes the app
+        self.theme_note.set_text("follows your desktop" if name == "rice" else "")
+
+    def _remind_changed(self, dd, _p):
+        self.win.settings["reminder_minutes"] = self.remind_opts[dd.get_selected()]
+        self.win.save_settings()
+
+    def _check_default(self):
+        try:
+            cur = subprocess.run(["xdg-mime", "query", "default", "x-scheme-handler/mailto"],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            self.mailto_btn.set_sensitive(False)
+            self.mailto_note.set_text("xdg-mime isn't installed")
+            return
+        mine = cur == "dev.mgns.Hayabune.desktop"
+        self.mailto_btn.set_visible(not mine)
+        self.mailto_note.set_text("\uf00c  mailto: links open in Hayabune" if mine else
+                                  f"now: {cur.removesuffix('.desktop') or 'nothing'}")
+
+    def _make_default(self):
+        try:
+            subprocess.run(["xdg-mime", "default", "dev.mgns.Hayabune.desktop", "x-scheme-handler/mailto"],
+                           check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as e:
+            self._error(f"couldn't set default: {e}")
+        self._check_default()
 
     def _key(self, _c, keyval, _code, state):
         if state & Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_s:

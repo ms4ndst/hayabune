@@ -72,6 +72,10 @@ class MailPage(Gtk.Paned):
         self.show_images = False
         self._load_seq = 0
         self._open_seq = 0
+        self.oldest = None       # smallest uid loaded, for "load more"
+        self.remaining = 0       # messages older than what's loaded
+        self._loading_more = False
+        self.rsvp = {}           # message index -> my response to its invite
         self._build()
 
     # ── layout ──────────────────────────────────────────────────────────
@@ -91,8 +95,13 @@ class MailPage(Gtk.Paned):
         self.list.set_placeholder(self._placeholder())
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sc.set_child(self.list)
+        self.more = Gtk.Button(label="")
+        self.more.add_css_class("more-btn")
+        self.more.connect("clicked", lambda _b: self.load_more())
+        self.more.set_visible(False)
+        sc.set_child(vbox(0, self.list, self.more))
         sc.set_vexpand(True)
+        sc.connect("edge-reached", lambda _s, pos: pos == Gtk.PositionType.BOTTOM and self.load_more())
         left.append(sc)
         left.set_size_request(340, -1)
         self.set_start_child(left)
@@ -128,6 +137,10 @@ class MailPage(Gtk.Paned):
                                 ("", "Report spam  (!)", "spam")):
             acts.append(button(glyph, tip, "icon", self.win.act, cmd))
         acts.append(self.btn_star)
+        self.btn_label = button("\uf02b", "Labels  (l)", "icon", lambda: self.win.act("label"))
+        self.btn_move = button("\uf07c", "Move to  (v)", "icon", lambda: self.win.act("move"))
+        acts.append(self.btn_label)
+        acts.append(self.btn_move)
         acts.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         for glyph, tip, cmd in (("", "Reply  (r)", "reply"),
                                 ("", "Reply all  (a)", "replyall"),
@@ -214,14 +227,65 @@ class MailPage(Gtk.Paned):
                 return
             self.folder = res["folder"]
             self.set_threads(res["threads"], keep)
-            n = len(res["threads"])
-            self.meta.set_text(f"{n} conversations" + (f" · of {res['total']} msgs" if res["total"] > 150 else ""))
+            self.oldest, self.remaining = res.get("oldest"), res.get("remaining", 0)
+            self._update_more()
             self.ph_label.set_text("nothing here  ·  inbox zero " if self.view == "inbox" and not self.query
                                    else "no conversations")
             if not self.query:
                 self.win.cache_put(self.view, res["threads"])
             self.win.synced()
         self.win.imap.run(self.win.mail.list_view, self.view, 150, self.query, done=done)
+
+    def _update_more(self):
+        n = len(self.threads)
+        self.meta.set_text(f"{n} conversations" + (f" · {self.remaining} older msgs" if self.remaining else ""))
+        self.more.set_visible(bool(self.remaining))
+        self.more.set_label("loading older…" if self._loading_more else f"\uf107  load older  ·  {self.remaining} left")
+
+    def load_more(self):
+        if self._loading_more or not self.remaining or not self.oldest:
+            return
+        self._loading_more = True
+        self._update_more()
+        seq = self._load_seq
+
+        def done(res):
+            self._loading_more = False
+            if seq != self._load_seq:
+                return
+            self.merge(res["summaries"])
+            self.oldest, self.remaining = res.get("oldest"), res.get("remaining", 0)
+            self._update_more()
+
+        def fail(e):
+            self._loading_more = False
+            self._update_more()
+            self.win.error(e)
+        self.win.imap.run(self.win.mail.list_view, self.view, 100, self.query, self.oldest,
+                          done=done, error=fail)
+
+    def merge(self, summaries):
+        """Add an older page: messages of threads already listed join them."""
+        from .gmail import group_threads
+        by_id = {t.thrid: t for t in self.threads}
+        fresh = []
+        for t in group_threads(summaries):
+            if t.thrid in by_id:
+                old = by_id[t.thrid]
+                known = {m.uid for m in old.messages}
+                old.messages = sorted(old.messages + [m for m in t.messages if m.uid not in known],
+                                      key=lambda m: m.date)
+                row = self.row_for(t.thrid)
+                if row:
+                    row.build()
+            else:
+                fresh.append(t)
+        fresh.sort(key=lambda t: t.latest.date, reverse=True)
+        self._suppress = True
+        for t in fresh:
+            self.threads.append(t)
+            self.list.append(ThreadRow(t, self.win.me))
+        self._suppress = False
 
     def set_threads(self, threads, keep):
         self.threads = threads
@@ -275,10 +339,44 @@ class MailPage(Gtk.Paned):
                 self.reader_stack.set_visible_child_name("empty")
                 return
             self.btn_images.set_visible(render.has_remote_images(msgs))
+            self.rsvp = {}
+            invites = [(i, m.invite) for i, m in enumerate(msgs) if m.invite]
+            if invites and getattr(self.win, "calendar", None):
+                self._lookup_invites(invites, seq)
             self._render()
             self.reader_stack.set_visible_child_name("reader")
         self.win.imap.run(self.win.mail.get_thread, thread.thrid, self.folder, done=done,
                           error=lambda e: (self.win.error(e), self.reader_stack.set_visible_child_name("empty")))
+
+    def _lookup_invites(self, invites, seq):
+        """Find each invitation in Google Calendar (Gmail adds them there) for its status."""
+        def run():
+            out = {}
+            for i, inv in invites:
+                ev = self.win.calendar.find_ical(inv["UID"])
+                out[i] = ev
+            return out
+
+        def done(found):
+            if seq != self._open_seq:
+                return
+            self.invite_events = found
+            self.rsvp = {i: (ev.my_status if ev else None) for i, ev in found.items()}
+            self._render()
+        self.invite_events = {}
+        self.win.cal.run(run, done=done, error=lambda e: None)
+
+    def answer_invite(self, i, status):
+        ev = getattr(self, "invite_events", {}).get(i)
+        if not ev:
+            self.win.flash("this invitation isn't in your Google Calendar yet")
+            return
+        self.rsvp[i] = status
+        self._render()
+        self.win.cal.run(self.win.calendar.rsvp, ev, status,
+                         done=lambda _r: self.win.flash({"accepted": "going \uf00c", "tentative": "maybe",
+                                                         "declined": "declined"}[status]),
+                         error=self.win.error)
 
     def _update_head(self):
         t = self.current
@@ -291,7 +389,8 @@ class MailPage(Gtk.Paned):
         (self.btn_star.add_css_class if t.starred else self.btn_star.remove_css_class)("yellow")
 
     def _render(self):
-        html = render.thread_html(self.messages, self.win.palette, self.show_images, self.win.me)
+        html = render.thread_html(self.messages, self.win.palette, self.show_images, self.win.me,
+                                  rsvp=self.rsvp)
         self.web.load_html(html, None)
 
     def toggle_images(self):
@@ -315,6 +414,9 @@ class MailPage(Gtk.Paned):
         if uri.startswith("hayabune-att:"):
             i, j = (int(x) for x in uri.split(":", 1)[1].split("/"))
             self.save_attachment(self.messages[i].attachments[j])
+        elif uri.startswith("hayabune-rsvp:"):
+            status, i = uri.split(":", 1)[1].split("/")
+            self.answer_invite(int(i), status)
         elif uri.startswith("hayabune-act:"):
             cmd, i = uri.split(":", 1)[1].split("/")
             self.win.compose_from(cmd, self.messages[int(i)])
@@ -351,11 +453,22 @@ class MailPage(Gtk.Paned):
             self.list.select_row(nxt)
             nxt.grab_focus()
 
+    def restore(self, thread, idx):
+        """Undo: put a removed conversation back where it was and select it."""
+        if self.row_for(thread.thrid):
+            return
+        self.threads.insert(min(idx, len(self.threads)), thread)
+        row = ThreadRow(thread, self.win.me)
+        self.list.insert(row, idx)
+        self.list.select_row(row)
+        self._update_more()
+
     def remove_current(self):
-        """Drop the open thread from the list (archive/trash) and open the next one."""
+        """Drop the open thread from the list (archive/trash) and open the next one.
+        Returns its position, for undo."""
         row = self.list.get_selected_row()
         if not row:
-            return
+            return None
         idx = row.get_index()
         self._suppress = True
         self.list.remove(row)
@@ -366,6 +479,8 @@ class MailPage(Gtk.Paned):
             self.list.select_row(nxt)
         else:
             self.close_reader()
+        self._update_more()
+        return idx
 
 
 def _rgba(h):

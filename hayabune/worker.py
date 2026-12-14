@@ -30,5 +30,6 @@ class Worker:
         fut.add_done_callback(finished)
         return fut
 
-    def shutdown(self):
-        self._ex.shutdown(wait=False, cancel_futures=True)
+    def shutdown(self, wait=False):
+        """wait=True lets queued work (an action out of its undo window) finish."""
+        self._ex.shutdown(wait=wait, cancel_futures=not wait)

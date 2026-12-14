@@ -135,6 +135,48 @@ class GCal:
         return _event(cal_id, self._req(
             "POST", f"/calendars/{urllib.parse.quote(cal_id, safe='')}/events/quickAdd", {"text": text}))
 
+    def find_ical(self, ical_uid):
+        """The event an emailed invitation refers to (Gmail adds invites to the
+        primary calendar), or None."""
+        res = self._req("GET", "/calendars/primary/events", {"iCalUID": ical_uid, "maxResults": 5})
+        items = [it for it in res.get("items", []) if it.get("status") != "cancelled"]
+        return _event("primary", items[0]) if items else None
+
+    def create(self, cal_id, summary, start, end, all_day=False, location="", description="",
+               guests=(), meet=False):
+        body = {"summary": summary, "location": location, "description": description}
+        if all_day:
+            body["start"] = {"date": start.date().isoformat()}
+            body["end"] = {"date": end.date().isoformat()}
+        else:
+            body["start"] = {"dateTime": start.isoformat()}
+            body["end"] = {"dateTime": end.isoformat()}
+        if guests:
+            body["attendees"] = [{"email": g} for g in guests]
+        params = {"sendUpdates": "all" if guests else "none"}
+        if meet:
+            import uuid
+            body["conferenceData"] = {"createRequest": {
+                "requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
+            params["conferenceDataVersion"] = 1
+        return _event(cal_id, self._req("POST", f"/calendars/{urllib.parse.quote(cal_id, safe='')}/events",
+                                         params, body))
+
+    def freebusy(self, emails, start, end):
+        """{email: [(start, end), ...]} busy blocks; people whose calendar you
+        can't see are left out (reported in the second value)."""
+        res = self._req("POST", "/freeBusy", body={
+            "timeMin": start.isoformat(), "timeMax": end.isoformat(),
+            "items": [{"id": e} for e in emails]})
+        busy, hidden = {}, []
+        for email, cal in res.get("calendars", {}).items():
+            if cal.get("errors"):
+                hidden.append(email)
+                continue
+            busy[email] = [(datetime.fromisoformat(b["start"]).astimezone(),
+                            datetime.fromisoformat(b["end"]).astimezone()) for b in cal.get("busy", [])]
+        return busy, hidden
+
     def rsvp(self, ev, status):
         attendees = [dict(a) for a in ev.attendees]
         for a in attendees:

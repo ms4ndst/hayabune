@@ -51,7 +51,20 @@ sway setups can install Hayabune for you (they ask at the start).
 ## Features
 
 - Conversations, labels, unread counts, stars, archive, trash, spam, read/unread.
+- Instant new mail: Gmail pushes changes over IMAP IDLE, so new messages show
+  up within seconds (a 60-second check stays as a fallback).
+- Labels from the keyboard: `l` adds or removes labels, `v` moves a
+  conversation to a label. Type to filter, or to create a new label.
+- Undo: archive, trash, spam and move wait 6 seconds before they reach Gmail,
+  and sending waits 10. Press `z` or click *undo* in the status bar. Closing
+  Hayabune carries out anything still waiting.
+- No 150-message limit: scroll to the bottom of a list or search to load older
+  mail, page by page.
 - Gmail search syntax in the top bar: `from:ada has:attachment newer_than:7d`.
+- Recipient autocomplete in To, Cc, Bcc and event guests. Hayabune learns from
+  the people you write to and hear from, plus your Google Contacts (over
+  CardDAV). The list is cached for a day in `~/.cache/hayabune`, readable only by
+  you.
 - Rich HTML composer: bold, italic, underline, strikethrough, lists, quotes,
   links (`ctrl+k`), inline images, and emoji (`ctrl+.` or the picker). Messages
   go out as HTML with a plain-text alternative. Embedded images become inline
@@ -68,11 +81,39 @@ sway setups can install Hayabune for you (they ask at the start).
 - Safe HTML mail: each message renders in a sandboxed frame with scripts off.
   Remote images (and tracking pixels) are blocked until you click *show images*.
   Links open in your browser.
-- Week calendar: one bordered panel per day, a *now* marker, Meet links,
-  yes/maybe/no replies, delete, and natural-language quick add
-  (`lunch with Mira friday 12:00`). A mini month picks the week, and you can
-  show or hide each calendar (it starts from your Google Calendar settings).
-  The sidebar's *NEXT UP* card shows your next meeting.
+- Calendar in three views: week (one bordered panel per day, a *now* marker),
+  month and a 30-day agenda (`w` `m` `d`). Meet links, yes/maybe/no replies,
+  delete, and natural-language quick add (`lunch with Mira friday 12:00`). A
+  mini month picks the date, and you can show or hide each calendar (it starts
+  from your Google Calendar settings). The sidebar's *NEXT UP* card shows your
+  next meeting.
+- New-event form (`N` or *+ event*): title, calendar, time, guests, place,
+  notes and a Google Meet link. *Find a time* checks when you and your guests
+  are free (Google free/busy) and proposes the first common slot.
+- Invitations in your inbox show a card with the time, place and organizer,
+  and yes/maybe/no buttons that answer in Google Calendar.
+- Meeting reminders: a desktop notification a few minutes before each meeting
+  (set the time in settings), with a *Join Meet* button.
+- Settings (`,`): signature, theme (switches live), reminder time, and making
+  Hayabune your default mail app, so `mailto:` links anywhere open its compose
+  window. `install.sh` sets that up if no other mail app has claimed it.
+- Waybar module: `bin/hayabune-waybar` shows unread mail and your next meeting
+  in the bar, and updates the moment Hayabune sees a change. The
+  linux-postinstall rice puts it next to the clock in every bar theme. For
+  your own waybar config:
+
+  ```jsonc
+  "custom/hayabune": {
+      "exec": "~/.local/bin/hayabune-waybar",  // --compact, --plain, --vertical
+      "return-type": "json",
+      "interval": 60,
+      "signal": 12,
+      "on-click": "hayabune"
+  }
+  ```
+
+  Classes for CSS: `unread`, `soon` (meeting within 15 min), `now`, `stale`
+  (Hayabune is closed).
 
 ## Keys
 
@@ -82,10 +123,12 @@ sway setups can install Hayabune for you (they ask at the start).
 | `e` | archive | `/` | search |
 | `#` / `Del` | trash | `r` `a` `f` | reply / all / forward |
 | `s` | star | `U` / `I` | unread / read |
+| `l` / `v` | labels / move to | `z` | undo |
 | `!` | spam | `g i/s/t/d/a` | inbox, starred, sent, drafts, all |
-| `g c` | calendar | `h` `l` `t` `n` | calendar: prev, next, today, new |
+| `g c` | calendar | `h` `l` `t` | calendar: prev, next, today |
+| `n` / `N` | calendar: quick add / event form | `w` `m` `d` | calendar: week, month, agenda |
 | `ctrl+r` | sync | `?` | all keys |
-| `,` | settings (signature) | `ctrl+.` / `ctrl+k` | compose: emoji / link |
+| `,` | settings | `ctrl+.` / `ctrl+k` | compose: emoji / link |
 
 ## Theming
 
@@ -136,11 +179,17 @@ hayabune/
   render.py    conversation → sandboxed HTML for WebKit
   app.py       window, keys, sync loop, onboarding
   mailview.py  conversation list + reader
-  calview.py   week view, mini month, event popovers
+  calview.py   week, month and agenda views, mini month, event popovers
+  eventform.py new-event form with free/busy "find a time"
+  ics.py       meeting invitations (text/calendar) in mail
+  contacts.py  address book for autocomplete (mail headers + CardDAV)
+  recipients.py  recipient field with suggestions
+  labels.py    label / move-to picker
+  status.py    status file for the waybar module
   compose.py   compose window
   editor.py    rich-text editor (WebKit contenteditable) + format bar
   mime.py      outgoing message: HTML + plain text, inline images
-  settings.py  settings window (signature)
+  settings.py  settings window (signature, theme, reminders, mail links)
   sidebar.py   navigation, labels, next up
   demo.py      offline sample data (--demo)
 ```

@@ -95,6 +95,27 @@ def selected():
     return (os.environ.get("HAYABUNE_THEME") or _toml(CONFIG_FILE).get("theme") or DEFAULT).strip()
 
 
+def set_selected(name):
+    """Write `theme = "<name>"` to config.toml, keeping every other line."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    try:
+        with open(CONFIG_FILE) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    new = f'theme = "{name}"'
+    for i, ln in enumerate(lines):
+        if re.match(r"\s*theme\s*=", ln):
+            lines[i] = new
+            break
+    else:
+        lines.insert(0, new)
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, CONFIG_FILE)
+
+
 def available():
     names = list(BUILTIN)
     try:
@@ -335,6 +356,32 @@ popover > arrow {{ background-color: {P['mantle']}; border: 1px solid {P['border
 button.bare {{ padding: 0; border: none; background: none; }}
 button.event {{ padding: 5px 8px; min-height: 0; }}
 button.calrow {{ padding: 3px 6px; }}
+button.seg {{ border-radius: 0; padding: 2px 12px; border-color: {P['border']}; color: {P['subtext']}; }}
+button.seg.first {{ border-radius: 6px 0 0 6px; }}
+button.seg.last {{ border-radius: 0 6px 6px 0; }}
+button.seg.on {{ color: {P['accent']}; border-color: {P['accent']}; background-color: {rgba(P['accent'], 0.12)}; }}
+.month-cell {{ background-color: {P['mantle']}; border: 1px solid {P['surface0']}; border-radius: 6px; padding: 4px 5px; }}
+.month-cell.other {{ opacity: 0.45; }}
+.month-cell.today {{ border-color: {P['accent']}; }}
+.month-day {{ color: {P['subtext']}; font-size: 9pt; font-weight: bold; }}
+.month-cell.today .month-day {{ color: {P['accent']}; }}
+button.chip {{ padding: 0 4px; min-height: 0; border-width: 0 0 0 2px; border-style: solid; border-radius: 3px; background: none; }}
+button.chip:hover {{ background-color: {P['surface0']}; }}
+button.chip label {{ font-size: 8.5pt; color: {P['text']}; }}
+button.chip.declined label {{ text-decoration: line-through; color: {P['muted']}; }}
+button.more-link {{ padding: 0 4px; min-height: 0; border: none; background: none; color: {P['muted']}; font-size: 8.5pt; }}
+button.agenda-row {{ padding: 5px 8px; border-width: 0 0 0 3px; border-style: solid; border-radius: 5px; background-color: {P['mantle']}; }}
+button.agenda-row:hover {{ background-color: {P['surface0']}; }}
+.agenda-time {{ color: {P['subtext']}; font-size: 9.5pt; min-width: 120px; }}
+.agenda-title {{ color: {P['text']}; }}
+.agenda-loc {{ color: {P['muted']}; font-size: 9pt; }}
+.agenda-day.today .fieldset {{ border-color: {P['accent']}; }}
+.agenda-day.today .fieldset-title {{ color: {P['accent']}; font-weight: bold; }}
+menubutton.outlined > button {{ border: 1px solid {P['border']}; border-radius: 6px; padding: 2px 10px; }}
+dropdown > button {{ border: 1px solid {P['border']}; border-radius: 6px; padding: 2px 10px; background-color: {P['base']}; }}
+dropdown > button:hover {{ border-color: {P['accent']}; }}
+.busy-row-name {{ color: {P['subtext']}; font-size: 9pt; }}
+.slot {{ color: {P['green']}; font-weight: bold; }}
 
 /* ── compose ─────────────────────────────────────────────────── */
 .compose {{ padding: 14px 16px 10px 16px; }}
@@ -357,6 +404,14 @@ popover.emoji-picker scrolledwindow {{ background-color: {P['mantle']}; }}
 popover.emoji-picker .emoji-toolbar button {{ min-width: 28px; }}
 popover.emoji-picker emoji {{ border-radius: 6px; }}
 popover.emoji-picker emoji:hover, popover.emoji-picker emoji:focus {{ background-color: {P['surface0']}; }}
+popover.suggest > contents {{ padding: 4px; }}
+button.suggest-row, button.pick-row {{ padding: 4px 8px; border: none; background: none; border-radius: 5px; min-height: 0; }}
+button.suggest-row.sel, button.pick-row.sel, button.suggest-row:hover, button.pick-row:hover {{ background-color: {rgba(P['accent'], 0.14)}; }}
+.suggest-name {{ color: {P['text']}; }}
+.suggest-addr {{ color: {P['muted']}; font-size: 9pt; }}
+button.more-btn {{ margin: 8px 14px 12px 14px; border: 1px dashed {P['border']}; color: {P['subtext']}; background: none; border-radius: 6px; }}
+button.more-btn:hover {{ border-color: {P['accent']}; color: {P['accent']}; }}
+button.undo {{ padding: 0 10px; min-height: 0; border: 1px solid {P['accent']}; color: {P['accent']}; background: none; border-radius: 999px; font-size: 9pt; }}
 .attach-chip {{ background-color: {P['surface0']}; border-radius: 6px; padding: 2px 4px 2px 10px; color: {P['subtext']}; font-size: 9pt; }}
 
 /* ── help overlay ────────────────────────────────────────────── */

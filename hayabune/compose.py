@@ -7,6 +7,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 from . import mime
 from .editor import FormatBar, RichEditor
+from .recipients import RecipientEntry
 from .textutil import human_size
 from .widgets import button, clear, hbox, label, vbox
 
@@ -40,12 +41,12 @@ class Compose(Gtk.Window):
         root = vbox(8, cls="compose")
         frm = formataddr((win.account_name, win.me)) if win.account_name else win.me
         root.append(self._row("from", label(frm, "muted", ellipsize=True)))
-        self.to = self._entry(to, "recipients, comma separated")
+        self.to = RecipientEntry(win.book, to, "recipients, comma separated")
         root.append(self._row("to", self.to))
-        self.cc = self._entry(cc, "cc")
+        self.cc = RecipientEntry(win.book, cc, "cc")
         self.cc_row = self._row("cc", self.cc)
         root.append(self.cc_row)
-        self.bcc = self._entry("", "bcc")
+        self.bcc = RecipientEntry(win.book, "", "bcc")
         self.bcc_row = self._row("bcc", self.bcc)
         root.append(self.bcc_row)
         self.cc_row.set_visible(bool(cc))
@@ -197,18 +198,24 @@ class Compose(Gtk.Window):
             self._say("add at least one recipient", "error")
             self.to.grab_focus()
             return
-        self._say("sending…")
+        from email.utils import getaddresses
+        self.win.book.learn([(n, a) for n, a in getaddresses(
+            [self.to.get_text(), self.cc.get_text(), self.bcc.get_text()]) if a])
+        self.set_visible(False)  # hidden, not gone: undo brings it back as it was
+        self.win.send_with_undo(self, msg)
 
-        def done(_r):
-            self.done = True
-            self.win.flash("message sent ")
-            self.destroy()
+    def unsend(self, error=None):
+        """Undo (or a failed send): show the message again, ready to edit."""
+        self.sending = False
+        self.send_btn.set_sensitive(True)
+        self.set_visible(True)
+        self.present()
+        self._say(f"send failed: {error}" if error else "not sent · edit and send again",
+                  "error" if error else "status")
 
-        def fail(e):
-            self.sending = False
-            self.send_btn.set_sensitive(True)
-            self._say(f"send failed: {e}", "error")
-        self.win.smtp.run(self.win.mail.send, msg, done=done, error=fail)
+    def sent(self):
+        self.done = True
+        self.destroy()
 
     def save_draft(self, then_close=False):
         def got(html):

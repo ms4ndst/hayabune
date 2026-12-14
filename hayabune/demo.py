@@ -51,7 +51,7 @@ class DemoMail:
     def connect(self):
         return {"labels": self.labels, "folders": {}}
 
-    def list_view(self, view, limit=150, query=None):
+    def list_view(self, view, limit=150, query=None, before=None):
         sums = self.sums
         if view == "starred":
             sums = [s for s in sums if s.starred]
@@ -62,7 +62,24 @@ class DemoMail:
         if query:
             ql = query.lower()
             sums = [s for s in self.sums if ql in (s.subject + s.snippet + s.from_name).lower()]
-        return {"threads": group_threads(sums), "total": len(sums), "folder": view}
+        if before:
+            sums = [x for x in sums if x.uid < before]
+        return {"threads": group_threads(sums), "summaries": sums, "total": len(sums), "folder": view,
+                "oldest": min((x.uid for x in sums), default=None), "remaining": 0}
+
+    def create_label(self, name):
+        if name not in self.labels:
+            self.labels.append(name)
+            self.labels.sort(key=str.lower)
+        return list(self.labels)
+
+    def harvest_addresses(self):
+        out = {}
+        for x in self.sums:
+            if x.from_email != ME:
+                out.setdefault(x.from_email, [x.from_name, 0, x.date.isoformat()])[1] += 1
+        out["mira.okafor@example.net"] = ["Mira Okafor", 6, ""]
+        return [(n, a, w, l) for a, (n, w, l) in out.items()]
 
     def unread_counts(self):
         return {"inbox": sum(1 for s in self.sums if s.unread), "drafts": 0, "uidnext": 200}
@@ -79,7 +96,15 @@ class DemoMail:
                 html = ("<div style='font-family:sans-serif'><h2 style='color:#294172'>Fedora 45 Beta</h2>"
                         "<p>The Fedora Project is pleased to announce the availability of "
                         "<b>Fedora Linux 45 Beta</b>.</p><p><a href='https://example.org'>Release notes</a></p></div>")
-            out.append(Message(uid=s.uid, msgid=s.msgid, subject=s.subject, from_name=s.from_name,
+            invite = None
+            if s.thrid == "t6":
+                start = datetime.now().astimezone().replace(hour=10, minute=0, second=0, microsecond=0)
+                start += timedelta(days=(7 - start.weekday()) % 7 or 7)
+                invite = {"UID": "e1", "SUMMARY": "Sprint planning", "DTSTART": start,
+                          "DTEND": start + timedelta(hours=1), "LOCATION": "Room Akasaka",
+                          "ORGANIZER": "Ada Lindqvist", "ATTENDEES": ["ada@example.org", ME, "kenji@example.jp"],
+                          "METHOD": "REQUEST"}
+            out.append(Message(uid=s.uid, msgid=s.msgid, invite=invite, subject=s.subject, from_name=s.from_name,
                                from_email=s.from_email, to=[("", s.to)], cc=[], reply_to="",
                                date=s.date, references="", html=html,
                                text=s.snippet + "\n\nCheers,\n" + s.from_name.split()[0] +
@@ -177,6 +202,26 @@ class DemoCal:
     def rsvp(self, ev, status):
         ev.my_status = status
         return True
+
+    def find_ical(self, uid):
+        return next((e for e in self.evs if e.id == uid), None)
+
+    def create(self, cal_id, summary, start, end, all_day=False, location="", description="",
+               guests=(), meet=False):
+        e = Event(id=f"n{len(self.evs)}", cal_id=cal_id, summary=summary, start=start, end=end,
+                  all_day=all_day, location=location, description=description,
+                  meet="https://meet.google.com/new-demo" if meet else "",
+                  attendees=[{"email": g, "responseStatus": "needsAction"} for g in guests])
+        self.evs.append(e)
+        return e
+
+    def freebusy(self, emails, start, end):
+        busy = {e: [] for e in emails}
+        for e in self.evs:
+            if not e.all_day and e.end > start and e.start < end:
+                for k in busy:
+                    busy[k].append((e.start, e.end))
+        return busy, []
 
     def delete(self, ev):
         self.evs = [e for e in self.evs if e.id != ev.id]

@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Waybar custom module: unread mail + next meeting from a running Hayabune.
+
+    "custom/hayabune": {
+        "exec": "~/.local/bin/hayabune-waybar",
+        "return-type": "json",
+        "interval": 60,
+        "signal": 12,
+        "on-click": "hayabune"
+    }
+
+--compact: count, plus the minutes to a meeting that's close.
+--vertical: glyph over count (and minutes when close), for side bars.
+--plain: no glyphs, for bars that put their own label in front.
+Prints nothing (module hidden) when Hayabune hasn't run. Classes: unread,
+soon (meeting within 15 min), now (meeting running), stale (Hayabune closed).
+"""
+import json
+import os
+import sys
+import time
+from datetime import datetime
+
+cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+path = os.path.join(cache, "hayabune", "status.json")
+compact = "--compact" in sys.argv
+plain = "--plain" in sys.argv
+vertical = "--vertical" in sys.argv
+compact = compact or vertical
+try:
+    with open(path) as f:
+        d = json.load(f)
+except (OSError, ValueError):
+    print("")
+    sys.exit(0)
+
+MAIL, CAL = ("", "") if plain else ("\uf0e0 ", "\uf073 ")
+now = datetime.now().astimezone()
+unread = int(d.get("unread", 0))
+parts, cls, tip = [f"{MAIL}{unread}"], [], [f"{unread} unread in inbox"]
+if unread:
+    cls.append("unread")
+nxt = d.get("next")
+if nxt:
+    start = datetime.fromisoformat(nxt["start"])
+    end = datetime.fromisoformat(nxt["end"])
+    if end > now:
+        mins = (start - now).total_seconds() / 60
+        if start <= now:
+            when, c = "now", "now"
+        elif mins < 60:
+            when, c = f"{int(mins) + 1}m", "soon" if mins <= 15 else ""
+        elif start.date() == now.date():
+            when, c = start.strftime("%H:%M"), ""
+        else:
+            when, c = start.strftime("%a %H:%M"), ""
+        if c:
+            cls.append(c)
+        title = nxt["summary"]
+        if plain or compact:
+            if c:  # only a meeting that's close earns the room
+                parts.append(f"{CAL}{when}")
+        else:
+            short = title if len(title) <= 22 else title[:21] + "…"
+            parts.append(f"{CAL}{when} {short}")
+        tip.append(f"next: {title} · {start:%a %H:%M}–{end:%H:%M}" + (" · Meet" if nxt.get("meet") else ""))
+if time.time() - d.get("written", 0) > 900 and not os.popen("pgrep -f 'python3 -m hayabune' 2>/dev/null").read().strip():
+    cls.append("stale")
+    tip.append("Hayabune isn't running (click to open)")
+if vertical:
+    parts = [MAIL.strip(), str(unread)] + [p.replace(CAL, "").strip() for p in parts[1:]]
+print(json.dumps({"text": ("\n" if vertical else " · " if plain else "  ").join(parts), "tooltip": "\n".join(tip), "class": cls,
+                  "alt": "unread" if unread else "none"}, ensure_ascii=False))

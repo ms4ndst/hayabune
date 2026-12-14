@@ -42,7 +42,36 @@ def _people(lst):
     return ", ".join(html.escape(n or a) for n, a in lst)
 
 
-def thread_html(messages, p, show_images=False, me=""):
+def _invite_card(i, inv, status):
+    s, e = inv["DTSTART"], inv["DTEND"]
+    if inv.get("DTSTART_ALLDAY"):
+        when = s.strftime("%A %d %B %Y") + " · all day"
+    elif s.date() == e.date():
+        when = f"{s:%A %d %B %Y · %H:%M} – {e:%H:%M}"
+    else:
+        when = f"{s:%a %d %b %H:%M} – {e:%a %d %b %H:%M}"
+    rows = [f'<div class="inv-title">\uf073 {html.escape(inv.get("SUMMARY") or "(no title)")}</div>',
+            f'<div class="inv-meta">{html.escape(when)}</div>']
+    if inv.get("LOCATION"):
+        rows.append(f'<div class="inv-meta">\uf041 {html.escape(inv["LOCATION"])}</div>')
+    if inv.get("ORGANIZER"):
+        n = len(inv.get("ATTENDEES", []))
+        rows.append(f'<div class="inv-meta">organizer {html.escape(inv["ORGANIZER"])}'
+                    + (f" · {n} guests" if n else "") + "</div>")
+    if status is None:
+        acts = '<span class="inv-dim">not in your Google Calendar yet</span>'
+    elif status == "":
+        acts = '<span class="inv-dim">checking your calendar…</span>'
+    else:
+        acts = '<span class="inv-dim">going?</span>' + "".join(
+            f'<a class="rsvp {cls}{" on" if status == st else ""}" href="hayabune-rsvp:{st}/{i}">{text}</a>'
+            for st, text, cls in (("accepted", "yes", "yes"), ("tentative", "maybe", "maybe"),
+                                  ("declined", "no", "no")))
+    return f'<div class="invite">{"".join(rows)}<div class="inv-acts">{acts}</div></div>'
+
+
+def thread_html(messages, p, show_images=False, me="", rsvp=None):
+    rsvp = rsvp or {}
     nonce = secrets.token_hex(8)
     img = "data: https: http:" if show_images else "data:"
     csp = (f"default-src 'none'; style-src 'unsafe-inline' data: https:; img-src {img}; "
@@ -86,7 +115,7 @@ def thread_html(messages, p, show_images=False, me=""):
     <div class="meta">to {to or '—'}{(' · cc ' + cc) if cc else ''}</div>
     <div class="snip">{snippet}</div>
   </summary>
-  <div class="body">{body}{atts}
+  <div class="body">{_invite_card(i, m.invite, rsvp.get(i, "")) if m.invite else ""}{body}{atts}
     <div class="acts"><a href="hayabune-act:reply/{i}"> reply</a>
       <a href="hayabune-act:replyall/{i}"> reply all</a>
       <a href="hayabune-act:forward/{i}"> forward</a></div>
@@ -120,6 +149,17 @@ pre.plain .quote{{color:{p['muted']}}}
 a.att{{border:1px solid {p['border']};border-radius:6px;padding:4px 10px;color:{p['subtext']};font-size:12px}}
 a.att span{{color:{p['muted']}}}
 a.att:hover{{border-color:{p['accent']};color:{p['accent']};text-decoration:none}}
+.invite{{border:1px solid {p['accent']};border-radius:6px;padding:10px 14px;margin:4px 0 12px 0;
+ background:{p['mantle']};}}
+.inv-title{{font-weight:bold;color:{p['text']};}}
+.inv-meta{{color:{p['subtext']};font-size:12px;margin-top:2px}}
+.inv-dim{{color:{p['muted']};font-size:12px}}
+.inv-acts{{display:flex;gap:8px;align-items:center;margin-top:10px}}
+a.rsvp{{border:1px solid {p['border']};border-radius:999px;padding:2px 14px;color:{p['subtext']};font-size:12px}}
+a.rsvp:hover{{text-decoration:none;border-color:{p['accent']};color:{p['accent']}}}
+a.rsvp.yes.on{{border-color:{p['green']};color:{p['green']}}}
+a.rsvp.maybe.on{{border-color:{p['yellow']};color:{p['yellow']}}}
+a.rsvp.no.on{{border-color:{p['red']};color:{p['red']}}}
 .acts{{display:flex;gap:16px;margin-top:12px;font-size:12px}}
 .acts a{{color:{p['muted']}}} .acts a:hover{{color:{p['accent']}}}
 </style></head><body>{''.join(parts)}

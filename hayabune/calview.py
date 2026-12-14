@@ -1,4 +1,4 @@
-"""Week view styled like the rice's popups: one bordered card per day."""
+"""Calendar: week (one bordered card per day, like the rice's popups), month and agenda."""
 import calendar as pycal
 from datetime import date, datetime, timedelta
 
@@ -20,6 +20,9 @@ class CalPage(Gtk.Box):
         self.week = week_start(date.today())
         self.mini_month = date.today().replace(day=1)
         self.events = []
+        self.mode = win.settings.get("cal_mode", "week")
+        self.month = date.today().replace(day=1)
+        self.agenda_from = date.today()
         self._seq = 0
         self._build()
         GLib.timeout_add_seconds(60, self._tick)
@@ -52,18 +55,28 @@ class CalPage(Gtk.Box):
         self.quick.set_size_request(340, -1)
         self.quick.connect("activate", self._quick_add)
         head.append(self.quick)
-        head.append(button("", "Previous week  (h)", "icon outlined", self.shift, -7))
-        head.append(button("today", "This week  (t)", "outlined", self.go_today))
-        head.append(button("", "Next week  (l)", "icon outlined", self.shift, 7))
+        head.append(button("\uf067  event", "New event  (shift+n)", "outlined", self.new_event))
+        seg = hbox(0)
+        self.seg = {}
+        for i, (m, key) in enumerate((("week", "w"), ("month", "m"), ("agenda", "d"))):
+            b = button(m, f"{m.title()} view  ({key})", "seg" + (" first" if i == 0 else " last" if i == 2 else ""),
+                       self.set_mode, m)
+            self.seg[m] = b
+            seg.append(b)
+        head.append(seg)
+        head.append(button("\uf053", "Previous  (h)", "icon outlined", self.shift, -7))
+        head.append(button("today", "Today  (t)", "outlined", self.go_today))
+        head.append(button("\uf054", "Next  (l)", "icon outlined", self.shift, 7))
         main.append(head)
 
         self.days = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.days.set_homogeneous(True)
-        sc = Gtk.ScrolledWindow()
+        self.sc = sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sc.set_child(self.days)
         sc.set_vexpand(True)
         main.append(sc)
+        self._mark_mode()
         self.append(main)
         self._draw_mini()
 
@@ -80,8 +93,9 @@ class CalPage(Gtk.Box):
             return
         self._seq += 1
         seq = self._seq
-        start = datetime.combine(self.week, datetime.min.time()).astimezone()
-        end = start + timedelta(days=7)
+        a, b = self._span()
+        start = datetime.combine(a, datetime.min.time()).astimezone()
+        end = datetime.combine(b, datetime.min.time()).astimezone()
         ids = [c.id for c in self.cals if c.id not in self.off]
         self.range.set_text(self._range_text())
         self.win.busy("calendar")
@@ -90,7 +104,7 @@ class CalPage(Gtk.Box):
             if seq != self._seq:
                 return
             self.events = evs
-            self._draw_week()
+            self.draw()
             errs = getattr(self.win.calendar, "last_errors", [])
             if errs:
                 self.win.error(f"{len(errs)} calendar(s) could not be loaded: {errs[0][1]}")
@@ -98,7 +112,21 @@ class CalPage(Gtk.Box):
                 self.win.synced()
         self.win.cal.run(self.win.calendar.events, ids, start, end, done=done, error=self.win.error)
 
+    def _span(self):
+        """[first, last) dates the current view shows."""
+        if self.mode == "month":
+            weeks = pycal.Calendar(0).monthdatescalendar(self.month.year, self.month.month)
+            return weeks[0][0], weeks[-1][-1] + timedelta(days=1)
+        if self.mode == "agenda":
+            return self.agenda_from, self.agenda_from + timedelta(days=30)
+        return self.week, self.week + timedelta(days=7)
+
     def _range_text(self):
+        if self.mode == "month":
+            return f"{self.month:%B %Y}"
+        if self.mode == "agenda":
+            a, b = self.agenda_from, self.agenda_from + timedelta(days=29)
+            return f"{a:%d %b} – {b:%d %b %Y}   ·   next 30 days"
         a, b = self.week, self.week + timedelta(days=6)
         wk = self.week.isocalendar().week
         if a.month == b.month:
@@ -113,29 +141,59 @@ class CalPage(Gtk.Box):
 
     # ── navigation ──────────────────────────────────────────────────────
     def shift(self, days):
-        self.week += timedelta(days=days)
-        self.mini_month = self.week.replace(day=1)
-        self._draw_mini()
-        self.load()
+        """h / l: a week, a month or 30 days back or forward, by view."""
+        fwd = days > 0
+        if self.mode == "month":
+            y, m = self.month.year, self.month.month + (1 if fwd else -1)
+            y, m = (y - 1, 12) if m == 0 else (y + 1, 1) if m == 13 else (y, m)
+            self.go_date(date(y, m, 1))
+        elif self.mode == "agenda":
+            self.go_date(self.agenda_from + timedelta(days=30 if fwd else -30))
+        else:
+            self.go_date(self.week + timedelta(days=days))
 
     def go_today(self):
-        self.week = week_start(date.today())
-        self.mini_month = date.today().replace(day=1)
-        self._draw_mini()
-        self.load()
+        self.go_date(date.today())
 
     def go_date(self, d):
         self.week = week_start(d)
+        self.month = d.replace(day=1)
+        self.agenda_from = d
+        self.mini_month = d.replace(day=1)
         self._draw_mini()
         self.load()
+
+    def set_mode(self, mode):
+        if mode == self.mode:
+            return
+        anchor = {"week": self.week, "month": self.month}.get(self.mode, self.agenda_from)
+        today = date.today()
+        if self._span()[0] <= today < self._span()[1]:
+            anchor = today
+        self.mode = mode
+        self.win.settings["cal_mode"] = mode
+        self.win.save_settings()
+        self._mark_mode()
+        self.go_date(anchor)
+
+    def _mark_mode(self):
+        for m, b in self.seg.items():
+            (b.add_css_class if m == self.mode else b.remove_css_class)("on")
+
+    def new_event(self, when=None):
+        from .eventform import EventForm
+        EventForm(self.win, self, when).present()
 
     def focus_quick(self):
         self.quick.grab_focus()
 
     def _tick(self):
-        if self.get_mapped() and self.events:
+        if self.get_mapped() and self.events and self.mode == "week":
             self._draw_week()
         return True
+
+    def draw(self):
+        {"month": self._draw_month, "agenda": self._draw_agenda}.get(self.mode, self._draw_week)()
 
     # ── drawing ─────────────────────────────────────────────────────────
     def _draw_mini(self):
@@ -159,7 +217,9 @@ class CalPage(Gtk.Box):
                 b = Gtk.Button(label=str(d.day))
                 if d.month != m.month:
                     b.add_css_class("other")
-                if self.week <= d < self.week + timedelta(days=7):
+                lo, hi = self._span()
+                if self.mode == "week" and lo <= d < hi or \
+                        self.mode == "month" and (d.year, d.month) == (self.month.year, self.month.month):
                     b.add_css_class("inweek")
                 if d == today:
                     b.add_css_class("today")
@@ -198,8 +258,110 @@ class CalPage(Gtk.Box):
         self._draw_cals()
         self.load()
 
+    def _day_events(self, d):
+        day_start = datetime.combine(d, datetime.min.time()).astimezone()
+        day_end = day_start + timedelta(days=1)
+        evs = [e for e in self.events if e.start < day_end and e.end > day_start]
+        return day_start, sorted(evs, key=lambda e: (not e.all_day, e.start))
+
+    def _draw_month(self):
+        grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=6, row_spacing=6)
+        heads = Gtk.Box(spacing=6, homogeneous=True)
+        for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
+            heads.append(label(d, "mini-head", xalign=0.5))
+        today = date.today()
+        weeks = pycal.Calendar(0).monthdatescalendar(self.month.year, self.month.month)
+        per = 4 if len(weeks) <= 5 else 3
+        for r, wk in enumerate(weeks):
+            for c, d in enumerate(wk):
+                cell = vbox(2, cls="month-cell")
+                cell.set_size_request(-1, 108)
+                if d.month != self.month.month:
+                    cell.add_css_class("other")
+                if d == today:
+                    cell.add_css_class("today")
+                day_btn = Gtk.Button()
+                day_btn.add_css_class("bare")
+                day_btn.set_child(label(str(d.day), "month-day"))
+                day_btn.set_halign(Gtk.Align.START)
+                day_btn.set_tooltip_text("Open this week")
+                day_btn.connect("clicked", lambda _b, d=d: self._open_week(d))
+                cell.append(day_btn)
+                day_start, evs = self._day_events(d)
+                for e in evs[:per]:
+                    cell.append(self._chip(e, day_start))
+                if len(evs) > per:
+                    more = Gtk.Button(label=f"+{len(evs) - per} more")
+                    more.add_css_class("more-link")
+                    more.set_halign(Gtk.Align.START)
+                    more.connect("clicked", lambda _b, d=d: self._open_week(d))
+                    cell.append(more)
+                grid.attach(cell, c, r, 1, 1)
+        self.sc.set_child(vbox(6, heads, grid))
+
+    def _open_week(self, d):
+        self.mode = "week"
+        self.win.settings["cal_mode"] = "week"
+        self._mark_mode()
+        self.go_date(d)
+
+    def _chip(self, e, day_start):
+        b = Gtk.Button()
+        b.add_css_class("chip")
+        b.add_css_class(f"cal{self.color_index(e.cal_id)}")
+        if e.my_status == "declined":
+            b.add_css_class("declined")
+        t = "" if e.all_day else (f"{e.start:%H:%M} " if e.start >= day_start else "… ")
+        b.set_child(label(t + (e.summary or "(no title)"), ellipsize=True, xalign=0))
+        b.connect("clicked", lambda btn: self._popover(btn, e))
+        return b
+
+    def _draw_agenda(self):
+        box = vbox(10)
+        box.set_margin_end(4)
+        today = date.today()
+        now = datetime.now().astimezone()
+        any_ev = False
+        for i in range(30):
+            d = self.agenda_from + timedelta(days=i)
+            day_start, evs = self._day_events(d)
+            evs = [e for e in evs if e.all_day or e.end > now or d != today]
+            if not evs:
+                continue
+            any_ev = True
+            rows = vbox(4)
+            for e in evs:
+                b = Gtk.Button()
+                b.add_css_class("agenda-row")
+                b.add_css_class(f"cal{self.color_index(e.cal_id)}")
+                if e.all_day:
+                    t = "all day"
+                else:
+                    t = (f"{e.start:%H:%M}" if e.start >= day_start else "…") + f" – {e.end:%H:%M}"
+                line = hbox(12, label(t, "agenda-time", xalign=0))
+                title = label((e.summary or "(no title)") + ("   \uf03d" if e.meet else ""), "agenda-title",
+                              ellipsize=True, hexpand=True, xalign=0)
+                if e.my_status == "declined":
+                    title.add_css_class("muted")
+                line.append(title)
+                if e.location:
+                    line.append(label(e.location, "agenda-loc", ellipsize=True))
+                b.set_child(line)
+                b.connect("clicked", lambda btn, e=e: self._popover(btn, e))
+                rows.append(b)
+            tag = "  · today" if d == today else "  · tomorrow" if d == today + timedelta(days=1) else ""
+            wrap = vbox(0, Fieldset(f"{d:%A %d %B}" + tag, rows), cls="agenda-day")
+            if d == today:
+                wrap.add_css_class("today")
+            box.append(wrap)
+        if not any_ev:
+            box.append(label("nothing in the next 30 days", "muted"))
+        self.sc.set_child(box)
+
     def _draw_week(self):
-        clear(self.days)
+        self.days = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.days.set_homogeneous(True)
+        self.sc.set_child(self.days)
         today = date.today()
         now = datetime.now().astimezone()
         for i in range(7):
@@ -319,14 +481,14 @@ class CalPage(Gtk.Box):
     def _rsvp(self, e, status, pop):
         pop.popdown()
         e.my_status = status
-        self._draw_week()
+        self.draw()
         self.win.cal.run(self.win.calendar.rsvp, e, status,
                          done=lambda _r: self.win.flash("response sent"), error=self.win.error)
 
     def _delete(self, e, pop):
         pop.popdown()
         self.events = [x for x in self.events if x is not e]
-        self._draw_week()
+        self.draw()
         self.win.cal.run(self.win.calendar.delete, e, done=lambda _r: self.win.flash("event deleted"),
                          error=lambda err: (self.win.error(err), self.load()))
 
