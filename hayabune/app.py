@@ -39,7 +39,7 @@ HELP = [
     ("s", "star / unstar"),
     ("l / v", "labels / move to label"),
     ("z", "undo archive, trash, move or send (for a few seconds)"),
-    ("shift+u / shift+i", "mark unread / read"),
+    ("shift+u / shift+i, ctrl+i", "mark unread / read"),
     ("r / a / f", "reply / reply all / forward"),
     ("c", "compose"),
     ("/", "search (gmail syntax: from: has:attachment older_than:1y)"),
@@ -531,11 +531,13 @@ class Window(Gtk.ApplicationWindow):
             self.imap.run(m.set_starred, t.thrid, on, folder, done=done, error=fail)
         elif cmd in ("unread", "read"):
             seen = cmd == "read"
+            was_unread = t.unread
             for msg in t.messages:
                 (msg.flags.add if seen else msg.flags.discard)("\\Seen")
             self._redraw(t)
-            if view == "inbox":
+            if view == "inbox" and was_unread == seen:  # only when the state really changes
                 self.bump_unread(-1 if seen else 1)
+            self.flash("marked read" if seen else "marked unread")
             self.imap.run(m.set_seen, t.thrid, seen, folder, done=done, error=fail)
 
     def pick_label(self, t, mode):
@@ -643,11 +645,13 @@ class Window(Gtk.ApplicationWindow):
 
     def open_settings(self):
         from .settings import SettingsWindow
-        if getattr(self, "_settings_win", None):
-            self._settings_win.present()
+        w = getattr(self, "_settings_win", None)
+        # only reuse a settings window that is really still open: presenting a
+        # destroyed one gives a window that can't be closed
+        if w is not None and w in Gtk.Window.list_toplevels() and not w.closed:
+            w.present()
             return
         self._settings_win = SettingsWindow(self)
-        self._settings_win.connect("destroy", lambda *_: setattr(self, "_settings_win", None))
         self._settings_win.present()
 
     # ── help overlay ────────────────────────────────────────────────────
@@ -693,6 +697,10 @@ class Window(Gtk.ApplicationWindow):
             return False
         if (ctrl and kv == Gdk.KEY_r) or kv == Gdk.KEY_F5:
             self.refresh()
+            return True
+        if ctrl and kv in (Gdk.KEY_i, Gdk.KEY_I) and not typing \
+                and self.stack.get_visible_child_name() == "mail":
+            self.act("read")
             return True
         if typing or ctrl or state & Gdk.ModifierType.ALT_MASK:
             return False

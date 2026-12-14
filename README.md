@@ -96,7 +96,8 @@ sway setups can install Hayabune for you (they ask at the start).
   and yes/maybe/no buttons that answer in Google Calendar.
 - Meeting reminders: a desktop notification a few minutes before each meeting
   (set the time in settings), with a *Join Meet* button.
-- Settings (`,`): signature, theme (switches live), reminder time, and making
+- Settings (`,`): signature, theme (switches live), reminder time, whether
+  opening a conversation marks it read or only `ctrl+i` / `I` does, and making
   Hayabune your default mail app, so `mailto:` links anywhere open its compose
   window. `install.sh` sets that up if no other mail app has claimed it.
 - Waybar module: `bin/hayabune-waybar` shows unread mail and your next meeting
@@ -124,7 +125,7 @@ sway setups can install Hayabune for you (they ask at the start).
 | `j` / `k` | next / previous | `c` | compose |
 | `e` | archive | `/` | search |
 | `#` / `Del` | trash | `r` `a` `f` | reply / all / forward |
-| `s` | star | `U` / `I` | unread / read |
+| `s` | star | `U` / `I`, `ctrl+i` | unread / read |
 | `l` / `v` | labels / move to | `z` | undo |
 | `!` | spam | `g i/s/t/d/a` | inbox, starred, sent, drafts, all |
 | `g c` | calendar | `h` `l` `t` | calendar: prev, next, today |

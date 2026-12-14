@@ -332,13 +332,13 @@ class MailPage(Gtk.Paned):
             if seq != self._open_seq:
                 return
             self.messages = msgs
-            was_unread = thread.unread
-            for m in thread.messages:
-                m.flags.add("\\Seen")
-            row = self.row_for(thread.thrid)
-            if row and was_unread:
-                row.build()
-                self.win.bump_unread(-1 if self.view == "inbox" else 0)
+            if mark:
+                for m in thread.messages:
+                    m.flags.add("\\Seen")
+                row = self.row_for(thread.thrid)
+                if row and was_unread:
+                    row.build()
+                    self.win.bump_unread(-1 if self.view == "inbox" else 0)
             if not msgs:
                 self.reader_stack.set_visible_child_name("empty")
                 return
@@ -352,7 +352,9 @@ class MailPage(Gtk.Paned):
                 self._lookup_invites(invites, seq)
             self._render()
             self.reader_stack.set_visible_child_name("reader")
-        self.win.imap.run(self.win.mail.get_thread, thread.thrid, self.folder, done=done,
+        mark = self.win.settings.get("mark_read", "open") == "open"
+        was_unread = thread.unread  # before the fetch: it may flip the flags
+        self.win.imap.run(self.win.mail.get_thread, thread.thrid, self.folder, mark, done=done,
                           error=lambda e: (self.win.error(e), self.reader_stack.set_visible_child_name("empty")))
 
     def _lookup_invites(self, invites, seq):

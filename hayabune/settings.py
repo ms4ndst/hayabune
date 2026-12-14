@@ -13,7 +13,7 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, win):
         super().__init__(transient_for=win, title="Hayabune · settings")
         self.win = win
-        self.set_default_size(760, 720)
+        self.set_default_size(760, 760)
         bar = Gtk.HeaderBar()
         bar.set_title_widget(label("SETTINGS", "view-title"))
         self.set_titlebar(bar)
@@ -56,6 +56,7 @@ class SettingsWindow(Gtk.Window):
         self.connect("close-request", self._close_request)
         self._saved = None
         self._closing = False
+        self.closed = False
         self.editor.get_html(lambda h: setattr(self, "_saved", h))  # baseline, once loaded
         GLib.timeout_add(250, lambda: (self.editor.focus(at_start=False), False)[1])
 
@@ -84,6 +85,14 @@ class SettingsWindow(Gtk.Window):
         grid.attach(label("reminders", "field-label"), 0, 1, 1, 1)
         grid.attach(rd, 1, 1, 1, 1)
         grid.attach(label("desktop notification before meetings, with a Join button", "muted"), 2, 1, 1, 1)
+        # read state
+        self.read_opts = ["open", "manual"]
+        rd2 = Gtk.DropDown.new_from_strings(["when I open it", "only when I mark it"])
+        rd2.set_selected(1 if self.win.settings.get("mark_read", "open") == "manual" else 0)
+        rd2.connect("notify::selected", self._read_changed)
+        grid.attach(label("mark read", "field-label"), 0, 4, 1, 1)
+        grid.attach(rd2, 1, 4, 1, 1)
+        grid.attach(label("ctrl+i / shift+i mark read, shift+u unread", "muted"), 2, 4, 1, 1)
         # remote images
         self.img_opts = ["always", "ask"]
         im = Gtk.DropDown.new_from_strings(["load automatically", "ask first"])
@@ -105,6 +114,10 @@ class SettingsWindow(Gtk.Window):
         name = self.themes[dd.get_selected()]
         theme.set_selected(name)  # the theme watcher re-themes the app
         self.theme_note.set_text("follows your desktop" if name == "rice" else "")
+
+    def _read_changed(self, dd, _p):
+        self.win.settings["mark_read"] = self.read_opts[dd.get_selected()]
+        self.win.save_settings()
 
     def _images_changed(self, dd, _p):
         self.win.settings["remote_images"] = self.img_opts[dd.get_selected()]
@@ -161,9 +174,14 @@ class SettingsWindow(Gtk.Window):
             self.hint.remove_css_class("error")
             self.hint.set_text("saved ")
             if then_close:
-                self._closing = True
-                self.destroy()
+                self._finish()
         self.editor.get_html(got)
+
+    def _finish(self):
+        if self.closed:
+            return
+        self.closed = self._closing = True
+        self.destroy()
 
     def _close_request(self, _w):
         if self._closing:
@@ -171,12 +189,17 @@ class SettingsWindow(Gtk.Window):
         s = self.win.settings
         toggles_changed = (self.new.get_active() != s.get("signature_new", True)
                            or self.reply.get_active() != s.get("signature_reply", True))
+        answered = []
 
         def got(html):
+            if answered or self.closed:
+                return
+            answered.append(1)
             if html == self._saved and not toggles_changed:
-                self._closing = True
-                self.destroy()
+                self._finish()
             else:
                 self.save(then_close=True)  # closing keeps your edits, like Gmail's settings
         self.editor.get_html(got)
+        # never let a stuck editor keep the window open: close after 1.5 s regardless
+        GLib.timeout_add(1500, lambda: (self._finish() if not answered else None, False)[1])
         return True

@@ -87,7 +87,7 @@ class DemoMail:
     def new_since(self, uidnext):
         return []
 
-    def get_thread(self, thrid, folder_hint=None):
+    def get_thread(self, thrid, folder_hint=None, mark_seen=True):
         out = []
         for s in sorted((s for s in self.sums if s.thrid == thrid), key=lambda s: s.date):
             atts = [Attachment("chuo-dori-night.jpg", "image/jpeg", b"\0" * 2_400_000)] if s.has_att else []
@@ -110,7 +110,8 @@ class DemoMail:
                                text=s.snippet + "\n\nCheers,\n" + s.from_name.split()[0] +
                                ("\n\n> On Mon, Ada wrote:\n> earlier message quoted here" if s.from_email == ME else ""),
                                attachments=atts, unread=s.unread, starred=s.starred))
-            s.flags.add("\\Seen")
+            if mark_seen:
+                s.flags.add("\\Seen")
         return out
 
     def _drop(self, thrid):

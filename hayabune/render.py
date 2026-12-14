@@ -16,6 +16,12 @@ from .textutil import human_size, linkify
 
 REMOTE_IMG = re.compile(r"""(<img[^>]+src\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//))""", re.I)
 # protocol-relative addresses (//host/x.png) would resolve against about:srcdoc
+# Hayabune shows mail on light "paper"; a mail's dark-mode rules (WebKit reports
+# dark because the desktop is) would turn its text light on that paper.
+DARK_MQ = re.compile(r"prefers-color-scheme\s*:\s*dark", re.I)
+# viewport units inside the frame follow the frame's own height, which we keep
+# growing to fit: turn them into fixed sizes (a 900 px "viewport")
+VH = re.compile(r"(?<![\w.-])(\d*\.?\d+)(d|s|l)?vh\b", re.I)
 PROTO_REL = re.compile(r"""((?:\bsrc|\bbackground|\bsrcset)\s*=\s*["']?|url\(\s*["']?)//(?=[\w.-])""", re.I)
 
 
@@ -42,6 +48,24 @@ def _when(d):
 
 def _people(lst):
     return ", ".join(html.escape(n or a) for n, a in lst)
+
+
+def _recipients(m, me="", shown=3):
+    """One short line ("to Ada, Kenji, Mira +12 more"); click it for everyone, with addresses."""
+    people = [(n, a) for n, a in m.to] + [(n, a) for n, a in m.cc]
+    if not people:
+        return '<div class="meta">to —</div>'
+    me = me.lower()
+    short = ", ".join("me" if a.lower() == me else html.escape(n.split(" ")[0] if n else a)
+                      for n, a in people[:shown])
+    more = len(people) - shown
+    full_list = lambda lst: ", ".join(  # noqa: E731
+        html.escape(f"{n} <{a}>" if n else a) for n, a in lst)
+    full = "to " + full_list(m.to) + (f"<br>cc {full_list(m.cc)}" if m.cc else "")
+    cc_note = " (incl. cc)" if m.cc and more <= 0 else ""
+    hint = f' <span class="more">+{more} more</span>' if more > 0 else f' <span class="more">details</span>'
+    return (f'<div class="meta rcpt" title="show all recipients"><span class="short">to {short}{cc_note}{hint}'
+            f'</span><span class="full">{full} <span class="more">less</span></span></div>')
 
 
 def _invite_card(i, inv, status):
@@ -80,16 +104,17 @@ def thread_html(messages, p, show_images=False, me="", rsvp=None):
            f"font-src data:; script-src 'nonce-{nonce}'; frame-src about: data:;")
     parts = []
     last = len(messages) - 1
-    for i, m in enumerate(messages):
+    for i, m in reversed(list(enumerate(messages))):  # newest on top
         opened = i == last or m.unread
         who = html.escape(m.from_name or m.from_email)
         addr = html.escape(m.from_email)
-        to = _people(m.to)
-        cc = _people(m.cc)
         snippet = html.escape(" ".join(m.body_text.split())[:160])
         if m.html:
-            doc = PROTO_REL.sub(r"\1https://", _inline_cids(m))
-            style = (f"<base target=\"_blank\"><meta name=\"referrer\" content=\"no-referrer\"><style>html{{background:{p['paper']};color:{p['ink']};}}"
+            doc = DARK_MQ.sub("prefers-color-scheme: hayabune-never", PROTO_REL.sub(r"\1https://", _inline_cids(m)))
+            doc = VH.sub(lambda mm: f"{float(mm.group(1)) * 9:g}px", doc)
+            style = (f"<base target=\"_blank\"><meta name=\"referrer\" content=\"no-referrer\"><meta name=\"color-scheme\" content=\"light only\">"
+                     f"<style>:root{{color-scheme:light only}} html{{background:{p['paper']};color:{p['ink']};}}"
+                     "html,body{height:auto!important;min-height:0!important;overflow-y:hidden!important}"
                      "body{margin:0;padding:18px 20px;font-family:system-ui,sans-serif;"
                      "font-size:14px;line-height:1.5;overflow-wrap:anywhere;}"
                      "img{max-width:100%;height:auto;} table{max-width:100%!important;}</style>")
@@ -114,7 +139,7 @@ def thread_html(messages, p, show_images=False, me="", rsvp=None):
   <summary>
     <div class="row"><span class="from">{who}</span><span class="addr">&lt;{addr}&gt;</span>
       <span class="date">{star}{_when(m.date)}</span></div>
-    <div class="meta">to {to or '—'}{(' · cc ' + cc) if cc else ''}</div>
+    {_recipients(m, me)}
     <div class="snip">{snippet}</div>
   </summary>
   <div class="body">{_invite_card(i, m.invite, rsvp.get(i, "")) if m.invite else ""}{body}{atts}
@@ -141,6 +166,10 @@ summary::-webkit-details-marker{{display:none}}
 .date{{margin-left:auto;color:{p['muted']};font-size:12px;white-space:nowrap}}
 .star{{color:{p['yellow']};margin-right:8px}}
 .meta{{color:{p['muted']};font-size:12px;margin-top:2px}}
+.rcpt{{cursor:pointer}} .rcpt .full{{display:none}} .rcpt.open .short{{display:none}}
+.rcpt.open .full{{display:inline;user-select:text}}
+.rcpt .short{{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.rcpt .more{{color:{p['accent']};margin-left:4px}} .rcpt:hover .more{{text-decoration:underline}}
 .snip{{color:{p['muted']};font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 details[open] .snip{{display:none}}
 details:not([open]) .meta{{display:none}}
@@ -167,13 +196,22 @@ a.rsvp.no.on{{border-color:{p['red']};color:{p['red']}}}
 .acts a{{color:{p['muted']}}} .acts a:hover{{color:{p['accent']}}}
 </style></head><body>{''.join(parts)}
 <script nonce="{nonce}">
-function fit(f){{try{{var d=f.contentDocument;if(!d||!d.documentElement)return;
- f.style.height=Math.max(d.documentElement.scrollHeight,d.body?d.body.scrollHeight:0)+'px';}}catch(e){{}}}}
+function fit(f){{try{{var d=f.contentDocument;if(!d||!d.body)return;
+ var h=Math.ceil(Math.max(d.documentElement.getBoundingClientRect().height,d.body.scrollHeight));
+ if(h<40)h=40; var cur=parseInt(f.style.height)||0;
+ if(Math.abs(h-cur)<=2)return;
+ // runaway guard: content that grows with its frame grows by the same step again and again
+ if(h>cur){{var dl=h-cur; if(f._d&&Math.abs(dl-f._d)<4){{if(++f._g>=2)return;}}else f._g=0; f._d=dl;}}
+ f._n=(f._n||0)+1; if(f._n>60)return;
+ f.style.height=h+'px';}}catch(e){{}}}}
 document.querySelectorAll('iframe.paper').forEach(function(f){{
+ var t=0,iv=setInterval(function(){{fit(f);if(++t>25)clearInterval(iv);}},200);  // fit before images finish
  f.addEventListener('load',function(){{fit(f);
-  try{{new ResizeObserver(function(){{fit(f)}}).observe(f.contentDocument.documentElement)}}catch(e){{}}
-  setTimeout(function(){{fit(f)}},250);setTimeout(function(){{fit(f)}},1200);}});
+  try{{f.contentDocument.addEventListener('load',function(){{fit(f)}},true)}}catch(e){{}}
+  setTimeout(function(){{fit(f)}},600);setTimeout(function(){{fit(f)}},2000);}});
 }});
+document.querySelectorAll('.rcpt').forEach(function(r){{r.addEventListener('click',function(e){{
+ e.preventDefault();e.stopPropagation();r.classList.toggle('open');}});}});
 document.querySelectorAll('details').forEach(function(d){{d.addEventListener('toggle',function(){{
  d.querySelectorAll('iframe.paper').forEach(fit);}});}});
 var o=document.querySelector('details[open]:last-of-type');

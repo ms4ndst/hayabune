@@ -553,8 +553,9 @@ class Gmail:
         typ, data = M.uid("SEARCH", "X-GM-THRID", thrid)
         return [int(x) for x in (data[0] or b"").split()]
 
-    def get_thread(self, thrid, folder_hint=None):
-        """All messages of a conversation, oldest first; marks it read."""
+    def get_thread(self, thrid, folder_hint=None, mark_seen=True):
+        """All messages of a conversation, oldest first; marks it read unless
+        mark_seen is False (the "only when I say so" setting)."""
         def run(M):
             folder = self.folders.get("\\All", "INBOX")
             uids = self._thread_uids(M, thrid, folder)
@@ -569,7 +570,7 @@ class Gmail:
                     raw = next(iter(rec["lit"].values()), b"")
                     msgs.append(parse_full(uid, raw, flags))
                 unseen = [m.uid for m in msgs if m.unread]
-                if unseen:
+                if unseen and mark_seen:
                     M.uid("STORE", ",".join(map(str, unseen)), "+FLAGS.SILENT", "(\\Seen)")
             msgs.sort(key=lambda m: m.date)
             return msgs
