@@ -1,0 +1,183 @@
+"""Offline demo data (`hayabune --demo`), used for previews and screenshots."""
+from datetime import datetime, timedelta
+
+from .gcal import Calendar, Event, week_start
+from .gmail import Attachment, Message, Summary, group_threads
+
+ME = "you@example.com"
+
+_MAIL = [
+    # thrid, from name, from email, subject, snippet/body, hours ago, flags, labels, att
+    ("t1", "Ada Lindqvist", "ada@example.org", "Design review: theme engine v2",
+     "Loved the fieldset panels. One thing: the accent on the today column clashes with the Yanaka palette, can we derive it?",
+     2.6, {"\\Seen"}, ["Work"], False),
+    ("t2", "GitHub", "noreply@github.example", "[linux-postinstall] PR #212 merged",
+     "Tokyo: Akihabara, a Claude Code pill, network name fix was merged into main.", 1.5, {"\\Seen"}, ["Dev"], False),
+    ("t3", "Kenji Sato", "kenji@example.jp", "Akihabara photos for the wallpaper set",
+     "Here are the night shots from Chuo-dori. The neon ones should work with the Ginza palette too.", 3, set(), [], True),
+    ("t4", "Mira Okafor", "mira@example.net", "Lunch Friday?",
+     "There is a new ramen place next to the station. 12:00 works for me, does it work for you?", 5, {"\\Seen", "\\Flagged"}, [], False),
+    ("t5", "Fedora Project", "announce@fedora.example", "Fedora 45 Beta is available",
+     "The Fedora Project is pleased to announce the availability of Fedora Linux 45 Beta.", 20, {"\\Seen"}, ["Linux"], False),
+    ("t6", "Calendar", "calendar@example.com", "Invitation: Sprint planning @ Mon 10:00",
+     "You have been invited to Sprint planning. Join with Google Meet.", 26, {"\\Seen"}, ["Work"], False),
+    ("t7", "Lena Berg", "lena@example.se", "Re: niri scrolling config",
+     "The column-width presets fixed it. Sharing my config.kdl in case you want the gaps tweak.", 40, {"\\Seen"}, [], True),
+    ("t8", "Bank", "no-reply@bank.example", "Your monthly statement is ready",
+     "Your December statement is now available in the app.", 70, {"\\Seen"}, [], False),
+    ("t9", "Spotify", "news@spotify.example", "Your 2026 Wrapped is here",
+     "You listened to 41,203 minutes this year. Your top genre: city pop.", 96, {"\\Seen"}, [], False),
+]
+
+
+class DemoMail:
+    labels = ["Dev", "Linux", "Work", "Receipts", "Travel/Japan"]
+
+    def __init__(self, account=None):
+        now = datetime.now().astimezone()
+        self.sums = []
+        for i, (t, n, e, s, body, h, fl, lb, att) in enumerate(_MAIL):
+            self.sums.append(Summary(uid=100 - i, thrid=t, msgid=f"<{t}@demo>", subject=s,
+                                     from_name=n, from_email=e, to=ME,
+                                     date=now - timedelta(hours=h), flags=set(fl) | {"\\Inbox"},
+                                     labels=lb, snippet=body, has_att=att))
+        # a two-message conversation
+        self.sums.append(Summary(uid=120, thrid="t1", msgid="<t1b@demo>", subject="Re: Design review: theme engine v2",
+                                 from_name="You", from_email=ME, to="ada@example.org",
+                                 date=now - timedelta(hours=0.3), flags=set(), labels=["Work"],
+                                 snippet="Agreed, I'll pull it from rofi's accent role."))
+        self.bodies = {s.thrid: s.snippet for s in self.sums}
+
+    def connect(self):
+        return {"labels": self.labels, "folders": {}}
+
+    def list_view(self, view, limit=150, query=None):
+        sums = self.sums
+        if view == "starred":
+            sums = [s for s in sums if s.starred]
+        elif view in ("sent", "drafts", "spam", "trash", "important"):
+            sums = [s for s in sums if s.from_email == ME] if view == "sent" else []
+        elif view not in ("inbox", "all"):
+            sums = [s for s in sums if view in s.labels]
+        if query:
+            ql = query.lower()
+            sums = [s for s in self.sums if ql in (s.subject + s.snippet + s.from_name).lower()]
+        return {"threads": group_threads(sums), "total": len(sums), "folder": view}
+
+    def unread_counts(self):
+        return {"inbox": sum(1 for s in self.sums if s.unread), "drafts": 0, "uidnext": 200}
+
+    def new_since(self, uidnext):
+        return []
+
+    def get_thread(self, thrid, folder_hint=None):
+        out = []
+        for s in sorted((s for s in self.sums if s.thrid == thrid), key=lambda s: s.date):
+            atts = [Attachment("chuo-dori-night.jpg", "image/jpeg", b"\0" * 2_400_000)] if s.has_att else []
+            html = ""
+            if s.thrid == "t5":
+                html = ("<div style='font-family:sans-serif'><h2 style='color:#294172'>Fedora 45 Beta</h2>"
+                        "<p>The Fedora Project is pleased to announce the availability of "
+                        "<b>Fedora Linux 45 Beta</b>.</p><p><a href='https://example.org'>Release notes</a></p></div>")
+            out.append(Message(uid=s.uid, msgid=s.msgid, subject=s.subject, from_name=s.from_name,
+                               from_email=s.from_email, to=[("", s.to)], cc=[], reply_to="",
+                               date=s.date, references="", html=html,
+                               text=s.snippet + "\n\nCheers,\n" + s.from_name.split()[0] +
+                               ("\n\n> On Mon, Ada wrote:\n> earlier message quoted here" if s.from_email == ME else ""),
+                               attachments=atts, unread=s.unread, starred=s.starred))
+            s.flags.add("\\Seen")
+        return out
+
+    def _drop(self, thrid):
+        self.sums = [s for s in self.sums if s.thrid != thrid]
+        return True
+
+    def archive(self, thrid, folder_hint=None):
+        return self._drop(thrid)
+
+    trash = spam = archive
+
+    def move_to_inbox(self, thrid, folder_hint=None):
+        return True
+
+    def set_seen(self, thrid, seen, folder_hint=None):
+        for s in self.sums:
+            if s.thrid == thrid:
+                (s.flags.add if seen else s.flags.discard)("\\Seen")
+        return True
+
+    def set_starred(self, thrid, starred, folder_hint=None):
+        for s in self.sums:
+            if s.thrid == thrid:
+                (s.flags.add if starred else s.flags.discard)("\\Flagged")
+        return True
+
+    def set_label(self, thrid, label, on, folder_hint=None):
+        return True
+
+    def save_draft(self, msg_bytes):
+        return True
+
+    def send(self, msg):
+        return True
+
+    def close(self):
+        pass
+
+
+class DemoCal:
+    last_errors = []
+
+    def __init__(self, account=None):
+        self.cals = [Calendar("primary", ME, "", True, True, True),
+                     Calendar("work", "Work", "", False, True, True),
+                     Calendar("jp", "Holidays in Japan", "", False, True, False)]
+        today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        ws = week_start(today)
+
+        def ev(i, cal, day, h, m, dur, title, **kw):
+            s = ws + timedelta(days=day, hours=h, minutes=m)
+            return Event(id=f"e{i}", cal_id=cal, summary=title, start=s,
+                         end=s + timedelta(minutes=dur), all_day=False, **kw)
+        guests = [{"email": ME, "self": True, "responseStatus": "needsAction"},
+                  {"email": "ada@example.org", "responseStatus": "accepted"},
+                  {"email": "kenji@example.jp", "responseStatus": "tentative"}]
+        self.evs = [
+            ev(1, "work", 0, 10, 0, 60, "Sprint planning", meet="https://meet.google.com/abc-defg-hij",
+               attendees=guests, my_status="needsAction", location="Room Akasaka"),
+            ev(2, "work", 0, 14, 30, 30, "1:1 with Ada", my_status="accepted"),
+            ev(3, "work", 1, 9, 15, 15, "Standup", meet="https://meet.google.com/xyz"),
+            ev(4, "primary", 1, 18, 0, 90, "Climbing"),
+            ev(5, "work", 2, 9, 15, 15, "Standup"),
+            ev(6, "work", 2, 13, 0, 60, "Theme engine demo", my_status="tentative"),
+            ev(7, "work", 3, 9, 15, 15, "Standup"),
+            ev(8, "primary", 4, 12, 0, 60, "Ramen with Mira", location="Station ramen bar"),
+            ev(9, "work", 4, 15, 0, 45, "Retro", my_status="declined"),
+            ev(10, "primary", 5, 10, 0, 120, "Akihabara walk"),
+        ]
+        self.evs.append(Event(id="e11", cal_id="jp", summary="Emperor's Birthday", start=ws + timedelta(days=6),
+                              end=ws + timedelta(days=7), all_day=True))
+        self.evs.append(Event(id="e12", cal_id="primary", summary="Kenji in town", start=ws + timedelta(days=2),
+                              end=ws + timedelta(days=4), all_day=True))
+
+    def calendars(self):
+        return self.cals
+
+    def events(self, cal_ids, start, end):
+        return sorted((e for e in self.evs if e.cal_id in cal_ids and e.end > start and e.start < end),
+                      key=lambda e: (e.start, not e.all_day))
+
+    def quick_add(self, text, cal_id="primary"):
+        s = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0) + timedelta(hours=2)
+        e = Event(id=f"q{len(self.evs)}", cal_id="primary", summary=text, start=s,
+                  end=s + timedelta(hours=1), all_day=False)
+        self.evs.append(e)
+        return e
+
+    def rsvp(self, ev, status):
+        ev.my_status = status
+        return True
+
+    def delete(self, ev):
+        self.evs = [e for e in self.evs if e.id != ev.id]
+        return True

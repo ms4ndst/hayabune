@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Hayabune
+GenericName=Mail & Calendar
+Comment=Gmail and Google Calendar, fast and keyboard-first
+Exec=@BIN@
+Icon=mail-unread
+Terminal=false
+Categories=Network;Email;Calendar;Office;
+Keywords=gmail;email;mail;calendar;google;
+StartupWMClass=dev.mgns.Hayabune
+StartupNotify=true

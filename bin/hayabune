@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Launcher: resolves the repo through symlinks so ~/.local/bin/hayabune works.
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$here" && exec python3 -m hayabune "$@"
