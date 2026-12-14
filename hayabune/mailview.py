@@ -12,6 +12,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
 from . import render  # noqa: E402
 from .gmail import CATEGORIES  # noqa: E402
 from .widgets import Fieldset, button, clear, hbox, label, vbox  # noqa: E402
+from .snooze import LABEL as SNOOZE_LABEL, describe  # noqa: E402
 
 
 def short_date(d):
@@ -28,11 +29,12 @@ def short_date(d):
 
 
 class ThreadRow(Gtk.ListBoxRow):
-    def __init__(self, thread, me, checked=False):
+    def __init__(self, thread, me, checked=False, wakes=None):
         super().__init__()
         self.thread = thread
         self.me = me
         self.checked = checked
+        self.wakes = wakes  # snoozed until
         self.build()
 
     def build(self):
@@ -55,7 +57,10 @@ class ThreadRow(Gtk.ListBoxRow):
             top.append(label("", "t-att"))
         if t.starred:
             top.append(label("", "t-star"))
-        top.append(label(short_date(t.latest.date), "t-date"))
+        if self.wakes:
+            top.append(label("\uf017 " + describe(self.wakes), "t-date accent-text"))
+        else:
+            top.append(label(short_date(t.latest.date), "t-date"))
         mid = hbox(6)
         mid.set_margin_start(16)
         mid.append(label(t.subject, "t-subject", ellipsize=True, hexpand=True))
@@ -85,6 +90,8 @@ class MailPage(Gtk.Paned):
         self.rsvp = {}           # message index -> my response to its invite
         self.category = None     # inbox tab (primary, promotions, ...) when Gmail sorts mail into tabs
         self._tab_cats = []
+        self._want = None        # a conversation to open once loaded (notification click)
+        self._want_cats = []
         self.checked = {}        # thrid -> Thread: conversations picked with x / ctrl+click
         self._anchor = None      # row index of the last pick, for shift+click ranges
         self._asleep = False     # reader web process freed while Hayabune runs hidden
@@ -157,11 +164,13 @@ class MailPage(Gtk.Paned):
         self.btn_trust.set_visible(False)
         acts.append(self.btn_trust)
         self.btn_star = button("", "Star  (s)", "icon", lambda: self.win.act("star"))
+        self.btn_snooze = button("\uf017", "Snooze  (b)", "icon", lambda: self.win.act("snooze"))
         for glyph, tip, cmd in (("", "Archive  (e)", "archive"),
                                 ("", "Trash  (#)", "trash"),
                                 ("", "Mark unread  (U)", "unread"),
                                 ("", "Report spam  (!)", "spam")):
             acts.append(button(glyph, tip, "icon", self.win.act, cmd))
+        acts.append(self.btn_snooze)
         acts.append(self.btn_star)
         self.btn_label = button("\uf02b", "Labels  (l)", "icon", lambda: self.win.act("label"))
         self.btn_move = button("\uf07c", "Move to  (v)", "icon", lambda: self.win.act("move"))
@@ -309,7 +318,14 @@ class MailPage(Gtk.Paned):
             if seq != self._load_seq:
                 return
             self.folder = res["folder"]
-            self.set_threads(res["threads"], keep)
+            want, self._want = self._want, None
+            self.set_threads(res["threads"], want or keep)
+            if want and self.row_for(want):
+                self.open_thread(self.row_for(want).thread)
+                self.row_for(want).grab_focus()
+            elif want and self._want_cats:
+                self._want = want  # not in this tab: try the next one
+                GLib.idle_add(lambda: (self.set_category(self._want_cats.pop(0)), False)[1])
             self.oldest, self.remaining = res.get("oldest"), res.get("remaining", 0)
             self._update_more()
             self.ph_label.set_text("nothing here  ·  inbox zero " if self.view == "inbox" and not self.query
@@ -324,7 +340,7 @@ class MailPage(Gtk.Paned):
         if self.checked:
             self.meta.set_text(f"{len(self.checked)} selected  ·  esc clears")
         else:
-            self.meta.set_text(f"{n} conversations" + (f" · {self.remaining} older msgs" if self.remaining else ""))
+            self.meta.set_text(f"{n} conversation{'' if n == 1 else 's'}" + (f" · {self.remaining} older msgs" if self.remaining else ""))
         self.more.set_visible(bool(self.remaining))
         self.more.set_label("loading older…" if self._loading_more else f"\uf107  load older  ·  {self.remaining} left")
 
@@ -374,19 +390,33 @@ class MailPage(Gtk.Paned):
         self._suppress = False
 
     def set_threads(self, threads, keep):
+        if self.view == "inbox" and not self.query:
+            threads = self.win.snoozes.order(threads)  # back from snooze: on top
         self.threads = threads
         self._suppress = True
         clear(self.list)
         sel = None
         self.checked = {t.thrid: t for t in threads if t.thrid in self.checked}  # picks survive a sync
         for t in threads:
-            row = ThreadRow(t, self.win.me, checked=t.thrid in self.checked)
+            row = ThreadRow(t, self.win.me, checked=t.thrid in self.checked,
+                            wakes=self.win.snoozes.until(t.thrid) if self.view == SNOOZE_LABEL else None)
             self.list.append(row)
             if keep and t.thrid == keep:
                 sel = row
         if sel:
             self.list.select_row(sel)
         self._suppress = False
+
+    def reveal(self, thrid):
+        """Open one conversation (a notification was clicked); it may still need loading."""
+        self._want_cats = [c for c in self._tab_cats if c != self.category]
+        row = self.row_for(thrid)
+        if row:
+            self.list.select_row(row)
+            row.grab_focus()
+        else:
+            self._want = thrid
+            self.load(quiet=True)
 
     def row_for(self, thrid):
         i = 0

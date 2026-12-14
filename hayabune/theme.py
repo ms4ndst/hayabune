@@ -406,7 +406,7 @@ popover.emoji-picker emoji {{ border-radius: 6px; }}
 popover.emoji-picker emoji:hover, popover.emoji-picker emoji:focus {{ background-color: {P['surface0']}; }}
 popover.suggest > contents {{ padding: 4px; }}
 button.suggest-row, button.pick-row {{ padding: 4px 8px; border: none; background: none; border-radius: 5px; min-height: 0; }}
-button.suggest-row.sel, button.pick-row.sel, button.suggest-row:hover, button.pick-row:hover {{ background-color: {rgba(P['accent'], 0.14)}; }}
+button.suggest-row.sel, button.pick-row.sel, button.suggest-row:hover, button.pick-row:hover, button.pick-row:focus-visible {{ background-color: {rgba(P['accent'], 0.14)}; }}
 .suggest-name {{ color: {P['text']}; }}
 .suggest-addr {{ color: {P['muted']}; font-size: 9pt; }}
 button.more-btn {{ margin: 8px 14px 12px 14px; border: 1px dashed {P['border']}; color: {P['subtext']}; background: none; border-radius: 6px; }}

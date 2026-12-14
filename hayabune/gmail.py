@@ -708,6 +708,44 @@ class Gmail:
         return self._thread_op(thrid, folder_hint,
                                lambda M, s, _u: M.uid("STORE", s, ("+" if on else "-") + "X-GM-LABELS", "(" + q(label) + ")"))
 
+    def snooze(self, thrid, label, folder_hint=None):
+        """Put a conversation away: give it the snooze label, take it out of the inbox."""
+        def run(M):
+            if label not in self.labels:
+                typ, data = M.create(q(label))
+                if typ != "OK" and b"ALREADYEXISTS" not in b" ".join(d for d in data if isinstance(d, bytes)).upper():
+                    raise imaplib.IMAP4.error(f"could not create label {label}: {data}")
+                self._load_folders()
+            folder = self.folders.get("\\All", "INBOX")
+            uids = self._thread_uids(M, thrid, folder)
+            if not uids and folder_hint:
+                folder = folder_hint
+                uids = self._thread_uids(M, thrid, folder)
+            if uids:
+                s = ",".join(map(str, uids))
+                M.uid("STORE", s, "+X-GM-LABELS", "(" + q(label) + ")")
+                M.uid("STORE", s, "-X-GM-LABELS", "(\\Inbox)")
+            return bool(uids)
+        return self._call(run)
+
+    def unsnooze(self, thrid, label, mark_unread=True):
+        """Back to the inbox, if it's still snoozed (the label wasn't taken off
+        elsewhere, the conversation not deleted). True when it came back."""
+        def run(M):
+            folder = self.folders.get("\\All", "INBOX")
+            self._select(M, folder, readonly=False)
+            typ, data = M.uid("SEARCH", "X-GM-THRID", thrid, "X-GM-LABELS", q(label))
+            if not (data[0] or b"").split():
+                return False
+            uids = self._thread_uids(M, thrid, folder)
+            s = ",".join(map(str, uids))
+            M.uid("STORE", s, "+X-GM-LABELS", "(\\Inbox)")
+            M.uid("STORE", s, "-X-GM-LABELS", "(" + q(label) + ")")
+            if mark_unread:
+                M.uid("STORE", str(max(uids)), "-FLAGS.SILENT", "(\\Seen)")
+            return True
+        return self._call(run)
+
     def save_draft(self, msg_bytes):
         def run(M):
             name = self.folders.get("\\Drafts")

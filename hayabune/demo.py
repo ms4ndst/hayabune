@@ -68,6 +68,8 @@ class DemoMail:
             sums = [s for s in sums if s.starred]
         elif view in ("sent", "drafts", "spam", "trash", "important"):
             sums = [s for s in sums if s.from_email == ME] if view == "sent" else []
+        elif view == "Hayabune/Snoozed":
+            sums = [x for ms in getattr(self, "snoozed", {}).values() for x in ms]
         elif view not in ("inbox", "all"):
             sums = [s for s in sums if view in s.labels]
         if query:
@@ -164,6 +166,21 @@ class DemoMail:
         return True
 
     def set_label(self, thrid, label, on, folder_hint=None):
+        return True
+
+    def snooze(self, thrid, label, folder_hint=None):
+        self.snoozed = getattr(self, "snoozed", {})
+        self.snoozed[thrid] = [x for x in self.sums if x.thrid == thrid]
+        self.sums = [x for x in self.sums if x.thrid != thrid]
+        return True
+
+    def unsnooze(self, thrid, label, mark_unread=True):
+        back = getattr(self, "snoozed", {}).pop(thrid, None)
+        if back is None:
+            return False
+        if mark_unread:
+            max(back, key=lambda x: x.date).flags.discard("\\Seen")
+        self.sums = sorted(self.sums + back, key=lambda x: x.date, reverse=True)
         return True
 
     def save_draft(self, msg_bytes):

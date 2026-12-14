@@ -20,6 +20,7 @@ from .gmail import VIEWS, Summary, Thread  # noqa: E402
 from .mailview import MailPage  # noqa: E402
 from .sidebar import Sidebar  # noqa: E402
 from .widgets import button, hbox, label, vbox  # noqa: E402
+from .snooze import LABEL as SNOOZE_LABEL, Store as SnoozeStore  # noqa: E402
 from .worker import Worker  # noqa: E402
 
 APP_ID = "dev.mgns.Hayabune"
@@ -40,7 +41,8 @@ HELP = [
     ("l / v", "labels / move to label"),
     ("x / ctrl+click", "pick conversations (shift+click a range, ctrl+a all, esc clears)"),
     ("[ / ]", "inbox tabs: previous / next"),
-    ("z", "undo archive, trash, move or send (for a few seconds)"),
+    ("b", "snooze until later (in Snoozed: back to the inbox now)"),
+    ("z", "undo archive, trash, move, snooze or send (for a few seconds)"),
     ("shift+u / shift+i, ctrl+i", "mark unread / read"),
     ("r / a / f", "reply / reply all / forward"),
     ("c", "compose"),
@@ -73,6 +75,7 @@ class Window(Gtk.ApplicationWindow):
         spell.apply(self.settings)
         self._quitting = False
         self.categories = {}      # inbox category -> (total, unread), when Gmail sorts mail into tabs
+        self.snoozes = SnoozeStore(CONFIG)
         self.imap = Worker("imap", self.error)
         self.poll = Worker("poll")
         self.smtp = Worker("smtp", self.error)
@@ -176,6 +179,10 @@ class Window(Gtk.ApplicationWindow):
         self._poll()
         self.refresh_next_up()
         GLib.timeout_add_seconds(30, self._remind)
+        self._waking = False
+        GLib.timeout_add_seconds(30, self._wake_snoozed)
+        GLib.timeout_add_seconds(4, lambda: (self._wake_snoozed(), False)[1])  # catch up after a restart
+        self._snooze_count()
         if not self.opts.demo:
             from .gmail import IdleWatcher
             # Gmail pushes inbox changes over IMAP IDLE; the 60 s poll stays as a fallback
@@ -334,7 +341,7 @@ class Window(Gtk.ApplicationWindow):
         self.stack.set_visible_child_name("mail")
         self.search.set_text("")
         self._prev_view = (key, title)
-        self.mail_page.show_view(key, title=title)
+        self.mail_page.show_view(SNOOZE_LABEL if key == "snoozed" else key, title=title)
 
     def go(self, key):
         title = dict((k, t) for k, t, _g, _r in VIEWS).get(key, key)
@@ -435,11 +442,28 @@ class Window(Gtk.ApplicationWindow):
         nxt = self.upcoming[0] if self.upcoming else None
         status.write(self.inbox_unread, nxt)
 
+    def desktop_reminds(self):
+        """Is the linux-postinstall rice's calendar-reminder-daemon running? It
+        already reminds of every calendar, Google's too (from each event's own
+        alarm), so Hayabune stays quiet unless reminders were set here."""
+        now = GLib.get_monotonic_time()
+        if now - getattr(self, "_daemon_checked", -10**12) > 300 * 10**6:
+            import subprocess
+            try:
+                r = subprocess.run(["pgrep", "-f", "calendar-reminder-daemon.py"], capture_output=True, timeout=3)
+                self._daemon = r.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                self._daemon = False
+            self._daemon_checked = now
+        return self._daemon and not self.settings.get("reminders_own", False)
+
     def _remind(self):
         """Desktop notification a few minutes before each meeting."""
         from datetime import datetime, timedelta
         mins = int(self.settings.get("reminder_minutes", 5))
-        if mins <= 0:
+        if mins <= 0 or self.desktop_reminds():
+            if self.upcoming and self.upcoming[0].end < datetime.now().astimezone():
+                self.refresh_next_up()
             return True
         now = datetime.now().astimezone()
         for e in self.upcoming:
@@ -515,8 +539,163 @@ class Window(Gtk.ApplicationWindow):
             n = Gio.Notification.new(f"{len(sums)} new messages")
             n.set_body("\n".join(f"{s.from_name or s.from_email}: {s.subject}" for s in sums[:4]))
         n.set_icon(Gio.ThemedIcon.new("mail-unread-symbolic"))
-        n.set_default_action("app.show")
+        self._mail_actions(n, [s.thrid for s in sums], "new-mail")
         self.app.send_notification("new-mail", n)
+
+    def _mail_actions(self, n, thrids, nid):
+        """Click opens the conversation; archive / mark read without opening Hayabune."""
+        thrids = list(dict.fromkeys(thrids))
+        ids = ",".join(thrids)
+        if len(thrids) == 1:
+            n.set_default_action_and_target("app.open-thread", GLib.Variant("s", thrids[0]))
+            n.add_button_with_target("archive", "app.mail-op", GLib.Variant("s", f"archive|{nid}|{ids}"))
+            n.add_button_with_target("mark read", "app.mail-op", GLib.Variant("s", f"read|{nid}|{ids}"))
+        else:
+            n.set_default_action("app.show")
+            n.add_button_with_target("archive all", "app.mail-op", GLib.Variant("s", f"archive|{nid}|{ids}"))
+            n.add_button_with_target("mark all read", "app.mail-op", GLib.Variant("s", f"read|{nid}|{ids}"))
+
+    def open_thread_from_notification(self, thrid):
+        self.present()
+        mp = self.mail_page
+        if self.stack.get_visible_child_name() != "mail" or mp.view != "inbox" or mp.query:
+            self.go("inbox")
+        mp.reveal(thrid)
+
+    def mail_op_from_notification(self, op, nid, thrids):
+        """A notification button: archive or mark read, while the window may be hidden."""
+        self.app.withdraw_notification(nid)
+        m, mp = self.mail, self.mail_page
+        what = "conversation" if len(thrids) == 1 else f"{len(thrids)} conversations"
+
+        def run():
+            for t in thrids:
+                m.archive(t) if op == "archive" else m.set_seen(t, True)
+            return True
+
+        def done(_r):
+            self.flash(f"archived {what}" if op == "archive" else f"marked {what} read")
+            if op == "archive" and mp.current and mp.current.thrid in thrids:
+                mp.close_reader()
+            if mp.view == "inbox" and not mp.query:
+                mp.load(quiet=True)
+            self._poll()
+        self.imap.run(run, done=done, error=self.error)
+
+    # ── snooze ──────────────────────────────────────────────────────────
+    def _snooze_count(self):
+        self.sidebar.set_count("snoozed", len(self.snoozes.snoozed))
+
+    def snooze_menu(self, ts):
+        from .snooze import SnoozeMenu
+        mp = self.mail_page
+        if mp.view == SNOOZE_LABEL:
+            self.unsnooze_now(ts)
+            return
+        anchor = mp.btn_snooze
+        if not anchor.get_mapped():
+            anchor = mp.list.get_selected_row() or mp
+        SnoozeMenu(anchor, lambda when: self.snooze_threads(ts, when), len(ts)).popup()
+
+    def snooze_threads(self, ts, when):
+        from .snooze import describe
+        mp = self.mail_page
+        folder = mp.folder
+        inbox = mp.view == "inbox" and not mp.query
+        delta = -sum(1 for t in ts if t.unread) if mp.counts_unread() else 0
+        removed = mp.remove_threads(ts) if inbox else []
+        if not inbox:
+            mp.clear_checks()
+        if delta:
+            self.bump_unread(delta)
+
+        def fail(e):
+            for t in ts:
+                self.snoozes.remove(t.thrid)
+            self._snooze_count()
+            self.error(e)
+            mp.load()
+
+        def run():
+            for t in ts:
+                self.snoozes.add(t.thrid, when, t.subject)
+            self._snooze_count()
+
+            def go():
+                for t in ts:
+                    self.mail.snooze(t.thrid, SNOOZE_LABEL, folder)
+                return True
+            self.imap.run(go, done=lambda _r: None, error=fail)
+
+        def undo():
+            mp.restore_many(removed)
+            if delta:
+                self.bump_unread(-delta)
+        what = "" if len(ts) == 1 else f" {len(ts)} conversations"
+        self.defer(f"snoozed{what} until {describe(when)} · z to undo", run, undo)
+
+    def unsnooze_now(self, ts):
+        """In Snoozed: b puts the conversations back in the inbox now."""
+        mp = self.mail_page
+        mp.remove_threads(ts)
+        for t in ts:
+            self.snoozes.remove(t.thrid)
+        self._snooze_count()
+
+        def go():
+            for t in ts:
+                self.mail.unsnooze(t.thrid, SNOOZE_LABEL, mark_unread=False)
+            return True
+        what = "" if len(ts) == 1 else f" {len(ts)} conversations"
+        self.imap.run(go, done=lambda _r: (self.flash(f"moved{what} back to the inbox"), self._poll()),
+                      error=lambda e: (self.error(e), mp.load()))
+
+    def _wake_snoozed(self):
+        """Bring back each conversation whose snooze is over (also those missed while Hayabune was off)."""
+        due = self.snoozes.due()
+        if not due or self._waking or not hasattr(self, "mail_page"):
+            return True
+        self._waking = True
+        m = self.mail if self.opts.demo else self.mail_poll
+
+        def run():
+            out = []
+            for thrid, info in due:
+                try:
+                    out.append((thrid, info, m.unsnooze(thrid, SNOOZE_LABEL)))
+                except Exception:  # offline: the rest wait for the next try
+                    break
+            return out
+
+        def done(out):
+            self._waking = False
+            back = []
+            for thrid, info, ok in out:
+                if ok:
+                    self.snoozes.woke(thrid)
+                    back.append((thrid, info))
+                else:   # the label was taken off elsewhere, or it was deleted: leave it be
+                    self.snoozes.remove(thrid)
+            self._snooze_count()
+            if not back:
+                return
+            mp = self.mail_page
+            if mp.view == "inbox" and not mp.query:
+                mp.load(quiet=True)
+            elif mp.view == SNOOZE_LABEL:
+                mp.load(quiet=True)
+            self._poll()
+            if len(back) == 1:
+                n = Gio.Notification.new("Back from snooze")
+                n.set_body(back[0][1].get("subject") or "(no subject)")
+            else:
+                n = Gio.Notification.new(f"{len(back)} conversations back from snooze")
+                n.set_body("\n".join(i.get("subject") or "(no subject)" for _t, i in back[:4]))
+            n.set_icon(Gio.ThemedIcon.new("alarm-symbolic"))
+            self._mail_actions(n, [t for t, _i in back], "snooze")
+            self.app.send_notification("snooze", n)
+        self.poll.run(run, done=done, error=lambda e: setattr(self, "_waking", False))
+        return True
 
     # ── actions ─────────────────────────────────────────────────────────
     def act(self, cmd):
@@ -528,13 +707,17 @@ class Window(Gtk.ApplicationWindow):
                 self.compose_from(cmd, mp.messages[-1])
             return
         picked = mp.checked_threads()
-        if picked:
+        if picked and cmd != "snooze":
             self._bulk(cmd, picked)
             return
         t = mp.current
         if not t:
             row = mp.list.get_selected_row()
             t = row.thread if row else None
+        if cmd == "snooze":
+            if picked or t:
+                self.snooze_menu(picked or [t])
+            return
         if not t:
             return
         folder, view, m = mp.folder, mp.view, self.mail
@@ -906,6 +1089,8 @@ class Window(Gtk.ApplicationWindow):
                 mp.open_thread(row.thread)
         elif ch == "e":
             self.act("archive")
+        elif ch == "b":
+            self.act("snooze")
         elif ch == "#" or kv == Gdk.KEY_Delete:
             self.act("trash")
         elif ch == "!":
@@ -1005,6 +1190,20 @@ class App(Gtk.Application):
         show = Gio.SimpleAction.new("show", None)
         show.connect("activate", lambda *_: self.activate())
         self.add_action(show)
+        # notification click and buttons (new mail, back from snooze)
+        open_t = Gio.SimpleAction.new("open-thread", GLib.VariantType.new("s"))
+        open_t.connect("activate", lambda _a, v: self._ready() and self.win.open_thread_from_notification(v.get_string()))
+        self.add_action(open_t)
+        op = Gio.SimpleAction.new("mail-op", GLib.VariantType.new("s"))
+        op.connect("activate", lambda _a, v: self._ready() and self.win.mail_op_from_notification(
+            v.get_string().split("|")[0], v.get_string().split("|")[1], v.get_string().split("|")[2].split(",")))
+        self.add_action(op)
+
+    def _ready(self):
+        if self.win and hasattr(self.win, "mail_page"):
+            return True
+        self.activate()
+        return False
 
     def _retheme(self, p):
         self.palette = p
@@ -1031,10 +1230,14 @@ class App(Gtk.Application):
         if "--background" in args:
             if not self.win:   # start hidden; a later `hayabune` shows the window
                 self.win = Window(self, self.opts)
-                if hasattr(self.win, "mail_page"):
-                    self.win.mail_page.sleep()
-                else:
-                    self.win.present()  # no account yet: show the sign-in screen
+                if not hasattr(self.win, "mail_page") or not self.win.settings.get("background", True):
+                    # at login: not signed in yet, or "when closed: quit" -> stay out of the way
+                    if hasattr(self.win, "mail_page"):
+                        self.win._shutdown()
+                    self.win.destroy()
+                    self.win = None
+                    return 0
+                self.win.mail_page.sleep()
             return 0
         self.activate()
         return 0

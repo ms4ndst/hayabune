@@ -47,6 +47,8 @@ class Sidebar(Gtk.Box):
             if key == "important":
                 continue
             self._add(self.nav, key, title, glyph)
+            if key == "starred":
+                self._add(self.nav, "snoozed", "Snoozed", "\uf017")
         self.append(self._pad(self.nav))
 
         self.cal_nav = self._list()
@@ -92,6 +94,8 @@ class Sidebar(Gtk.Box):
         return r
 
     def set_labels(self, labels):
+        # Hayabune's own snooze label has its own row above
+        labels = [l for l in labels if l not in ("Hayabune", "Hayabune/Snoozed")]
         self.labels = list(labels)
         for k in [k for k, r in self.rows.items() if r.get_parent() is self.labels_list]:
             del self.rows[k]

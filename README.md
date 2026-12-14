@@ -147,9 +147,13 @@ Closing the window keeps Hayabune running in the background, so new-mail
 notifications, meeting reminders and the waybar module keep working; `hayabune`
 (or a click on the bar module) brings the window back at once. `ctrl+q` quits.
 While hidden, Hayabune frees the mail reader's web engine to save memory.
-Prefer the old way? Set *when closed* to *quit* in settings. To start it at
-login, add `spawn-at-startup "hayabune" "--background"` to your niri config, or
-`exec hayabune --background` to your sway config.
+Prefer the old way? Set *when closed* to *quit* in settings.
+
+To start it at login, add `spawn-at-startup "hayabune" "--background"` to your
+niri config, or `exec hayabune --background` to your sway config (the
+[linux-postinstall](https://github.com/ms4ndst/linux-postinstall) niri and sway
+setups do this for you). At login it stays out of the way until you've signed
+in, and doesn't start at all with *when closed* set to *quit*.
 
 ## Features
 
@@ -157,8 +161,11 @@ login, add `spawn-at-startup "hayabune" "--background"` to your niri config, or
 
 - Conversations, labels, unread counts, stars, archive, trash, spam, read/unread.
 - Instant new mail: Gmail pushes changes over IMAP IDLE, so new messages show
-  up within seconds (a 60-second check stays as a fallback). New-mail desktop
-  notifications.
+  up within seconds (a 60-second check stays as a fallback).
+- New-mail notifications: click one to open that conversation, or archive it
+  or mark it read from the notification without opening Hayabune. (Under
+  dunst, buttons are in the notification's context menu; the linux-postinstall
+  rice opens it with a middle click.)
 - Inbox tabs like Gmail's: *primary*, *promotions*, *social*, *updates* and
   *forums*, shown when Gmail sorts your mail into categories (`[` `]` switch).
   The unread count, the bar module and new-mail notifications then follow
@@ -171,7 +178,16 @@ login, add `spawn-at-startup "hayabune" "--background"` to your niri config, or
 - Several at once: pick conversations with `x` or ctrl+click (shift+click picks
   a range, `ctrl+a` all, `esc` clears), then archive, trash, spam, star, label,
   move or mark read/unread them together, with undo.
-- Undo: archive, trash, spam and move wait 6 seconds before they reach Gmail,
+- Snooze (`b`): put a conversation away until later today, tomorrow, the
+  weekend, next week or a date and time you pick. It comes back to the top of
+  the inbox, unread, with a notification. *Snoozed* in the sidebar lists what's
+  waiting and when; `b` there brings it back now. Gmail's own snooze can't be
+  reached by other mail apps, so Hayabune does it itself: a snoozed
+  conversation leaves the inbox with the label *Hayabune/Snoozed* (so Gmail on
+  the web and your phone show where it went), and Hayabune brings it back,
+  or at its next start if it wasn't running then. Take the label off anywhere
+  and it stays where it is.
+- Undo: archive, trash, spam, move and snooze wait 6 seconds before they reach Gmail,
   and sending waits 10. Press `z` or click *undo* in the status bar. Closing
   Hayabune carries out anything still waiting.
 - Read state your way: opening a conversation marks it read (like Gmail), or,
@@ -234,6 +250,9 @@ login, add `spawn-at-startup "hayabune" "--background"` to your niri config, or
   are free (Google free/busy) and proposes the first common slot.
 - The sidebar's *NEXT UP* card shows your next meeting, and a desktop
   notification comes a few minutes before each one, with a *Join Meet* button.
+  When the linux-postinstall rice's calendar reminder daemon is running, it
+  already reminds of every calendar, so Hayabune leaves reminders to it unless
+  you pick a reminder time in Hayabune's settings.
 
 ### Desktop
 
@@ -277,6 +296,7 @@ They're stored in `~/.config/hayabune/settings.json` (the theme in
 | `,` | settings | `ctrl+.` / `ctrl+k` | compose: emoji / link |
 | `x` / ctrl+click | pick conversations | `ctrl+a` / `esc` | pick all / clear |
 | `[` / `]` | inbox tabs | `ctrl+q` | quit |
+| `b` | snooze (in Snoozed: back now) | | |
 | `ctrl+enter` | compose: send | `ctrl+s` | compose: save draft |
 
 ## Theming
@@ -424,6 +444,7 @@ until Hayabune has run once.
 | `~/.config/hayabune/config.toml` | the theme name |
 | `~/.config/hayabune/themes/` | theme files |
 | `~/.config/hayabune/settings.json` | settings, hidden calendars, trusted image senders, lists you left |
+| `~/.config/hayabune/snoozed.json` | snoozed conversations: when each comes back, and its subject |
 | `~/.cache/hayabune/` | inbox cache, address book, waybar status (readable only by you) |
 
 Nothing leaves your machine except the connections to Google, remote images
@@ -453,6 +474,7 @@ hayabune/
   recipients.py recipient field with suggestions
   mime.py       outgoing message: HTML + plain text, inline images
   labels.py     label / move-to picker
+  snooze.py     snooze times, menu and wake-ups
   settings.py   settings window
   spell.py      spell-check languages (Hunspell dictionaries)
   sidebar.py    navigation, labels, next up

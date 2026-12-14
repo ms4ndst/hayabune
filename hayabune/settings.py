@@ -90,7 +90,9 @@ class SettingsWindow(Gtk.Window):
         rd.connect("notify::selected", self._remind_changed)
         grid.attach(label("reminders", "field-label"), 0, 1, 1, 1)
         grid.attach(rd, 1, 1, 1, 1)
-        grid.attach(label("desktop notification before meetings, with a Join button", "muted"), 2, 1, 1, 1)
+        self.remind_note = label("", "muted", wrap=True)
+        self._remind_note()
+        grid.attach(self.remind_note, 2, 1, 1, 1)
         # read state
         self.read_opts = ["open", "manual"]
         rd2 = Gtk.DropDown.new_from_strings(["when I open it", "only when I mark it"])
@@ -191,9 +193,17 @@ class SettingsWindow(Gtk.Window):
         self.win.settings["remote_images"] = self.img_opts[dd.get_selected()]
         self.win.save_settings()
 
+    def _remind_note(self):
+        if self.win.desktop_reminds():
+            self.remind_note.set_text("your desktop's reminder daemon covers these; pick a time to use Hayabune's")
+        else:
+            self.remind_note.set_text("desktop notification before meetings, with a Join button")
+
     def _remind_changed(self, dd, _p):
         self.win.settings["reminder_minutes"] = self.remind_opts[dd.get_selected()]
+        self.win.settings["reminders_own"] = True  # chosen here: Hayabune reminds, not the desktop
         self.win.save_settings()
+        self._remind_note()
 
     def _check_default(self):
         try:
