@@ -1,4 +1,5 @@
 """Offline demo data (`hayabune --demo`), used for previews and screenshots."""
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from .gcal import Calendar, Event, week_start
@@ -30,6 +31,14 @@ _MAIL = [
 ]
 
 
+# Gmail's inbox tabs for the sample mail (the rest is Primary)
+_CATEGORY = {"t2": "updates", "t8": "updates", "t9": "promotions", "t5": "forums"}
+
+
+def _category(s):
+    return _CATEGORY.get(s.thrid, "primary")
+
+
 class DemoMail:
     labels = ["Dev", "Linux", "Work", "Receipts", "Travel/Japan"]
 
@@ -51,8 +60,10 @@ class DemoMail:
     def connect(self):
         return {"labels": self.labels, "folders": {}}
 
-    def list_view(self, view, limit=150, query=None, before=None):
+    def list_view(self, view, limit=150, query=None, before=None, category=None):
         sums = self.sums
+        if view == "inbox" and category and not query:
+            sums = [s for s in sums if _category(s) == category]
         if view == "starred":
             sums = [s for s in sums if s.starred]
         elif view in ("sent", "drafts", "spam", "trash", "important"):
@@ -64,6 +75,9 @@ class DemoMail:
             sums = [s for s in self.sums if ql in (s.subject + s.snippet + s.from_name).lower()]
         if before:
             sums = [x for x in sums if x.uid < before]
+        # copies, like a real server's answer: the UI's flag changes and this
+        # "server" (on the worker thread) must not share objects
+        sums = [replace(x, flags=set(x.flags), labels=list(x.labels)) for x in sums]
         return {"threads": group_threads(sums), "summaries": sums, "total": len(sums), "folder": view,
                 "oldest": min((x.uid for x in sums), default=None), "remaining": 0}
 
@@ -84,8 +98,15 @@ class DemoMail:
     def unread_counts(self):
         return {"inbox": sum(1 for s in self.sums if s.unread), "drafts": 0, "uidnext": 200}
 
-    def new_since(self, uidnext):
+    def new_since(self, uidnext, primary_only=False):
         return []
+
+    def category_counts(self):
+        out = {}
+        for c in ("primary", "social", "promotions", "updates", "forums"):
+            ms = [s for s in self.sums if _category(s) == c]
+            out[c] = (len(ms), sum(1 for s in ms if s.unread))
+        return out
 
     def get_thread(self, thrid, folder_hint=None, mark_seen=True):
         out = []
@@ -104,7 +125,11 @@ class DemoMail:
                           "DTEND": start + timedelta(hours=1), "LOCATION": "Room Akasaka",
                           "ORGANIZER": "Ada Lindqvist", "ATTENDEES": ["ada@example.org", ME, "kenji@example.jp"],
                           "METHOD": "REQUEST"}
-            out.append(Message(uid=s.uid, msgid=s.msgid, invite=invite, subject=s.subject, from_name=s.from_name,
+            unsub = None
+            if s.thrid == "t9":
+                unsub = {"http": "https://news.spotify.example/unsubscribe/demo",
+                         "mailto": "mailto:leave@spotify.example?subject=unsubscribe", "one_click": True}
+            out.append(Message(uid=s.uid, msgid=s.msgid, invite=invite, unsubscribe=unsub, subject=s.subject, from_name=s.from_name,
                                from_email=s.from_email, to=[("", s.to)], cc=[], reply_to="",
                                date=s.date, references="", html=html,
                                text=s.snippet + "\n\nCheers,\n" + s.from_name.split()[0] +
@@ -227,3 +252,17 @@ class DemoCal:
     def delete(self, ev):
         self.evs = [e for e in self.evs if e.id != ev.id]
         return True
+
+    def update(self, ev, summary=None, start=None, end=None, all_day=None, location=None,
+               description=None, guests=None, add_meet=False):
+        e = next((x for x in self.evs if x.id == ev.id), ev)
+        for k, v in (("summary", summary), ("start", start), ("end", end), ("all_day", all_day),
+                     ("location", location), ("description", description)):
+            if v is not None:
+                setattr(e, k, v)
+        if guests is not None:
+            keep = [a for a in e.attendees if a.get("self")]
+            e.attendees = keep + [{"email": g, "responseStatus": "needsAction"} for g in guests]
+        if add_meet:
+            e.meet = "https://meet.google.com/new-demo"
+        return e

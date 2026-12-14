@@ -58,6 +58,80 @@ Update with `git pull` in the clone; the launcher runs straight from it.
 The [linux-postinstall](https://github.com/ms4ndst/linux-postinstall) niri and
 sway setups can install Hayabune for you (they ask at the start).
 
+### Not on GNOME?
+
+Hayabune runs under any desktop: niri, sway, Hyprland, KDE, Xfce. It doesn't
+need GNOME itself, only three small GNOME parts that run anywhere:
+
+| part | what it does | when it runs |
+|---|---|---|
+| GNOME Online Accounts (`goa-daemon`) | keeps your Google sign-in, hands Hayabune short-lived tokens | started on demand over D-Bus |
+| GNOME Keyring | stores that sign-in encrypted | started at login (step 2) |
+| GNOME Settings (`gnome-control-center`) | the screen where you add the Google account | once, at sign-in |
+
+**1. Install them** (with Hayabune's own libraries):
+
+| distribution | packages |
+|---|---|
+| Fedora | `sudo dnf install python3-gobject gtk4 webkitgtk6.0 gnome-online-accounts gnome-control-center gnome-keyring` |
+| Debian 13 / Ubuntu 24.04+ | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 gir1.2-goa-1.0 gnome-online-accounts gnome-control-center gnome-keyring` |
+| Arch | `sudo pacman -S python-gobject gtk4 webkitgtk-6.0 gnome-online-accounts gnome-control-center gnome-keyring` |
+| openSUSE | `sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-WebKit-6_0 typelib-1_0-Goa-1_0 gnome-online-accounts gnome-control-center gnome-keyring` |
+
+`install.sh` does this for you on Fedora. Package names on other
+distributions can differ between releases; Hayabune is tested on Fedora.
+
+**2. Unlock the keyring at login.** GNOME Online Accounts keeps your sign-in in
+the keyring, and the keyring needs your login password to open.
+
+- **GDM or LightDM** (Fedora's and Ubuntu's usual login screens) already do
+  this: nothing to change.
+- **SDDM, greetd or a console login:** let PAM unlock it. Add these two lines
+  to the login manager's PAM file (`/etc/pam.d/sddm`, `/etc/pam.d/greetd` or
+  `/etc/pam.d/login`), after the existing `auth` and `session` lines:
+
+  ```
+  auth     optional  pam_gnome_keyring.so
+  session  optional  pam_gnome_keyring.so auto_start
+  ```
+
+- **Can't change PAM?** Start it from your desktop's startup instead. It then
+  asks for your password once per login:
+
+  ```
+  spawn-at-startup "gnome-keyring-daemon" "--start" "--components=secrets"   // niri
+  exec gnome-keyring-daemon --start --components=secrets                    # sway
+  exec-once = gnome-keyring-daemon --start --components=secrets             # Hyprland
+  ```
+
+On KDE, the KDE Wallet can take the keyring's place in recent Plasma versions,
+but installing GNOME Keyring as well is the sure way.
+
+**3. Add your Google account.** Start Hayabune and press *connect google
+account*. It opens the Online Accounts screen of GNOME Settings (outside GNOME
+it's started with `XDG_CURRENT_DESKTOP=GNOME`, which it needs). Pick Google,
+sign in in the browser window, and keep **Mail** and **Calendar** on. Hayabune
+continues by itself. To open that screen by hand:
+
+```bash
+XDG_CURRENT_DESKTOP=GNOME gnome-control-center online-accounts
+```
+
+**If Hayabune says it finds no Google account:**
+
+- Check that the account is there: `gdbus call --session --dest
+  org.gnome.OnlineAccounts --object-path /org/gnome/OnlineAccounts --method
+  org.freedesktop.DBus.ObjectManager.GetManagedObjects | grep -o "'Google'"`
+  prints `'Google'` once it is.
+- *Sign-in expired* or no accounts after a restart usually means the keyring
+  didn't unlock: `pgrep -a gnome-keyring` should show it running (step 2).
+- Hayabune needs a D-Bus session bus, which every graphical login has. It
+  won't sign in over plain SSH.
+
+Without these GNOME parts Hayabune can't sign in. A Google app password would
+reach mail over IMAP but not Google Calendar, and a sign-in of its own would
+need a Google API client ID: the setup Hayabune exists to avoid.
+
 Command line:
 
 ```bash
@@ -65,7 +139,17 @@ hayabune                       # open the inbox
 hayabune --view calendar       # open the calendar
 hayabune --demo                # offline sample data, no account needed
 hayabune 'mailto:ada@example.org?subject=Hi'   # compose (also in a running Hayabune)
+hayabune --background          # start without a window, e.g. at login
+hayabune --quit                # quit a Hayabune running in the background
 ```
+
+Closing the window keeps Hayabune running in the background, so new-mail
+notifications, meeting reminders and the waybar module keep working; `hayabune`
+(or a click on the bar module) brings the window back at once. `ctrl+q` quits.
+While hidden, Hayabune frees the mail reader's web engine to save memory.
+Prefer the old way? Set *when closed* to *quit* in settings. To start it at
+login, add `spawn-at-startup "hayabune" "--background"` to your niri config, or
+`exec hayabune --background` to your sway config.
 
 ## Features
 
@@ -75,11 +159,18 @@ hayabune 'mailto:ada@example.org?subject=Hi'   # compose (also in a running Haya
 - Instant new mail: Gmail pushes changes over IMAP IDLE, so new messages show
   up within seconds (a 60-second check stays as a fallback). New-mail desktop
   notifications.
+- Inbox tabs like Gmail's: *primary*, *promotions*, *social*, *updates* and
+  *forums*, shown when Gmail sorts your mail into categories (`[` `]` switch).
+  The unread count, the bar module and new-mail notifications then follow
+  Primary only, like Gmail.
 - The inbox loads instantly from a local cache; scroll to the bottom of any
   list or search to load older mail, page by page.
 - Gmail search syntax in the top bar: `from:ada has:attachment newer_than:7d`.
 - Labels from the keyboard: `l` adds or removes labels, `v` moves a
   conversation to a label. Type to filter, or to create a new label.
+- Several at once: pick conversations with `x` or ctrl+click (shift+click picks
+  a range, `ctrl+a` all, `esc` clears), then archive, trash, spam, star, label,
+  move or mark read/unread them together, with undo.
 - Undo: archive, trash, spam and move wait 6 seconds before they reach Gmail,
   and sending waits 10. Press `z` or click *undo* in the status bar. Closing
   Hayabune carries out anything still waiting.
@@ -101,6 +192,12 @@ hayabune 'mailto:ada@example.org?subject=Hi'   # compose (also in a running Haya
   for this sender* trusts that sender for good. Links open in your browser.
 - Meeting invitations show a card with the time, place and organizer, and
   yes/maybe/no buttons that answer in Google Calendar.
+- Unsubscribe: newsletters get an *unsubscribe* button (from their
+  List-Unsubscribe header). Most lists support one click: Hayabune tells the
+  list directly, with no browser and no cookies. Otherwise it sends the list's
+  unsubscribe email, or opens its page. It asks first, can archive the mail at
+  the same time, and never shows in spam, where unsubscribing only confirms
+  your address to the sender.
 
 ### Writing
 
@@ -115,6 +212,10 @@ hayabune 'mailto:ada@example.org?subject=Hi'   # compose (also in a running Haya
   the people you write to and hear from, plus your Google Contacts.
 - Email signature (settings): format it, add a logo, or paste the signature you
   use in Gmail. Choose whether it goes on new messages, replies and forwards.
+- Spell checking as you write, in one or several languages (settings →
+  *spelling*), from the Hunspell dictionaries on your system. Right-click a
+  word for suggestions. More languages: `sudo dnf install hunspell-sv`
+  (Swedish; `hunspell-de`, `hunspell-nb` and so on likewise).
 
 ### Calendar
 
@@ -123,6 +224,11 @@ hayabune 'mailto:ada@example.org?subject=Hi'   # compose (also in a running Haya
   hide each calendar (it starts from your Google Calendar settings).
 - Meet links, yes/maybe/no replies, delete, and natural-language quick add
   (`lunch with Mira friday 12:00`).
+- Change your events: *edit* in an event's popup opens it in the event form
+  (title, time, guests, place, notes, add a Meet link); only what you change is
+  sent, and guests are notified. Or drag an event to another day in the week
+  or month view: same time, new day, with `z` to undo. A repeating event
+  changes only that occurrence.
 - New-event form (`N` or *+ event*): title, calendar, time, guests, place,
   notes and a Google Meet link. *Find a time* checks when you and your guests
   are free (Google free/busy) and proposes the first common slot.
@@ -148,6 +254,9 @@ with `ctrl+s` or when you close the window.
 | mark read | when I open it · only when I mark it |
 | images | load automatically · ask first |
 | mail links | make Hayabune the default mail app |
+| spelling | any installed dictionaries, several at once, or off |
+| when closed | keep running (in the background) · quit |
+| inbox tabs | when Gmail sorts mail · always · off |
 
 They're stored in `~/.config/hayabune/settings.json` (the theme in
 `config.toml`).
@@ -166,6 +275,8 @@ They're stored in `~/.config/hayabune/settings.json` (the theme in
 | `n` / `N` | calendar: quick add / event form | `w` `m` `d` | calendar: week, month, agenda |
 | `ctrl+r` | sync | `?` | all keys |
 | `,` | settings | `ctrl+.` / `ctrl+k` | compose: emoji / link |
+| `x` / ctrl+click | pick conversations | `ctrl+a` / `esc` | pick all / clear |
+| `[` / `]` | inbox tabs | `ctrl+q` | quit |
 | `ctrl+enter` | compose: send | `ctrl+s` | compose: save draft |
 
 ## Theming
@@ -312,11 +423,12 @@ until Hayabune has run once.
 |---|---|
 | `~/.config/hayabune/config.toml` | the theme name |
 | `~/.config/hayabune/themes/` | theme files |
-| `~/.config/hayabune/settings.json` | settings, hidden calendars, trusted image senders |
+| `~/.config/hayabune/settings.json` | settings, hidden calendars, trusted image senders, lists you left |
 | `~/.cache/hayabune/` | inbox cache, address book, waybar status (readable only by you) |
 
-Nothing leaves your machine except the connections to Google, and remote
-images in mail when they're allowed (without cookies or a referrer).
+Nothing leaves your machine except the connections to Google, remote images
+in mail when they're allowed (without cookies or a referrer), and an
+unsubscribe request to a mailing list when you ask for one.
 
 ## Layout
 
@@ -342,6 +454,7 @@ hayabune/
   mime.py       outgoing message: HTML + plain text, inline images
   labels.py     label / move-to picker
   settings.py   settings window
+  spell.py      spell-check languages (Hunspell dictionaries)
   sidebar.py    navigation, labels, next up
   status.py     status file for the waybar module
   textutil.py   HTML ↔ text, sanitizing quoted mail, links

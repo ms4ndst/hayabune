@@ -13,7 +13,7 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, win):
         super().__init__(transient_for=win, title="Hayabune · settings")
         self.win = win
-        self.set_default_size(760, 760)
+        self.set_default_size(780, 860)
         bar = Gtk.HeaderBar()
         bar.set_title_widget(label("SETTINGS", "view-title"))
         self.set_titlebar(bar)
@@ -114,7 +114,69 @@ class SettingsWindow(Gtk.Window):
         grid.attach(self.mailto_btn, 1, 3, 1, 1)
         grid.attach(self.mailto_note, 2, 3, 1, 1)
         self._check_default()
+        # spelling (compose + signature)
+        from . import spell
+        self.spell_btn = Gtk.MenuButton()
+        self.spell_btn.add_css_class("outlined")
+        box = vbox(2)
+        langs = spell.installed()
+        chosen = set(spell.chosen(self.win.settings))
+        self._spell_checks = {}
+        for code in langs:
+            cb = Gtk.CheckButton(label=spell.name(code))
+            cb.set_active(code in chosen)
+            cb.connect("toggled", self._spell_changed)
+            self._spell_checks[code] = cb
+            box.append(cb)
+        if not langs:
+            box.append(label("no dictionaries installed", "muted"))
+        box.append(label("more: sudo dnf install hunspell-sv\n(Swedish; hunspell-de, -fr, -nb … likewise)",
+                         "muted", wrap=True))
+        pop = Gtk.Popover()
+        pop.set_child(box)
+        self.spell_btn.set_popover(pop)
+        self._spell_label()
+        grid.attach(label("spelling", "field-label"), 0, 5, 1, 1)
+        grid.attach(self.spell_btn, 1, 5, 1, 1)
+        grid.attach(label("languages checked as you write (pick several for mixed mail)", "muted"), 2, 5, 1, 1)
+        # closing the window
+        bg = Gtk.DropDown.new_from_strings(["keep running", "quit"])
+        bg.set_selected(0 if self.win.settings.get("background", True) else 1)
+        bg.connect("notify::selected", self._background_changed)
+        grid.attach(label("when closed", "field-label"), 0, 6, 1, 1)
+        grid.attach(bg, 1, 6, 1, 1)
+        grid.attach(label("keeps notifications, reminders and the bar going · ctrl+q quits", "muted"), 2, 6, 1, 1)
+        # inbox tabs
+        self.tab_opts = ["auto", "on", "off"]
+        tb = Gtk.DropDown.new_from_strings(["when Gmail sorts mail", "always", "off"])
+        tb.set_selected(self.tab_opts.index(self.win.settings.get("inbox_tabs", "auto")))
+        tb.connect("notify::selected", self._tabs_changed)
+        grid.attach(label("inbox tabs", "field-label"), 0, 7, 1, 1)
+        grid.attach(tb, 1, 7, 1, 1)
+        grid.attach(label("primary, promotions, social, updates, forums · the count shows primary", "muted"),
+                    2, 7, 1, 1)
         return grid
+
+    def _spell_label(self):
+        from . import spell
+        on = [spell.name(c) for c, cb in self._spell_checks.items() if cb.get_active()]
+        self.spell_btn.set_label(" + ".join(on) if on else "off")
+
+    def _spell_changed(self, _cb):
+        from . import spell
+        self.win.settings["spell_langs"] = [c for c, cb in self._spell_checks.items() if cb.get_active()]
+        self.win.save_settings()
+        spell.apply(self.win.settings)  # open editors follow at once
+        self._spell_label()
+
+    def _background_changed(self, dd, _p):
+        self.win.settings["background"] = dd.get_selected() == 0
+        self.win.save_settings()
+
+    def _tabs_changed(self, dd, _p):
+        self.win.settings["inbox_tabs"] = self.tab_opts[dd.get_selected()]
+        self.win.save_settings()
+        self.win.tabs_changed()
 
     def _theme_changed(self, dd, _p):
         name = self.themes[dd.get_selected()]

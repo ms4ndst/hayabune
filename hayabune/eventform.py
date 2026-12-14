@@ -47,12 +47,17 @@ def free_slot(busy_lists, day, minutes, not_before):
 
 
 class EventForm(Gtk.Window):
-    def __init__(self, win, page, when=None):
-        super().__init__(transient_for=win, title="Hayabune · new event")
+    """New event, or with event= an existing one to change."""
+
+    def __init__(self, win, page, when=None, event=None):
+        super().__init__(transient_for=win, title="Hayabune · " + ("edit event" if event else "new event"))
         self.win, self.page = win, page
+        self.event = event
+        self.span_days = 0      # a timed event that ends on a later day
+        self.allday_days = 1    # an all-day event's length
         self.set_default_size(720, 720)
         bar = Gtk.HeaderBar()
-        bar.set_title_widget(label("NEW EVENT", "view-title"))
+        bar.set_title_widget(label("EDIT EVENT" if event else "NEW EVENT", "view-title"))
         self.set_titlebar(bar)
         now = datetime.now().astimezone()
         if when is None:
@@ -153,8 +158,43 @@ class EventForm(Gtk.Window):
         keys.connect("key-pressed", self._key)
         self.add_controller(keys)
         self._proposal = None
+        if event:
+            self._prefill(event)
         GLib.idle_add(lambda: (self.title.grab_focus(), False)[1])
         self.find_time(quiet=True)
+
+    def _prefill(self, ev):
+        from .textutil import html_to_text
+        self.title.set_text("" if ev.summary == "(no title)" else ev.summary)
+        if not any(c.id == ev.cal_id for c in self.cals):
+            self.cals += [c for c in self.page.cals if c.id == ev.cal_id]
+            self.cal_dd.set_model(Gtk.StringList.new([c.name for c in self.cals]))
+        self.cal_dd.set_selected(next((i for i, c in enumerate(self.cals) if c.id == ev.cal_id), 0))
+        self.cal_dd.set_sensitive(False)
+        self.cal_dd.set_tooltip_text("An event stays in its calendar")
+        self.allday.set_active(ev.all_day)
+        if ev.all_day:
+            self.allday_days = max(1, (ev.end - ev.start).days)
+        else:
+            self.span_days = (ev.end.date() - ev.start.date()).days
+            self.start.set_text(f"{ev.start:%H:%M}")
+            self.end.set_text(f"{ev.end:%H:%M}")
+        self._set_day(ev.start.date())
+        me = self.win.me.lower()
+        self._orig_guests = sorted((a.get("email") or "").lower() for a in ev.guests
+                                   if not a.get("self") and (a.get("email") or "").lower() != me)
+        self.guests.set_text(", ".join(self._orig_guests))
+        self.location.set_text(ev.location or "")
+        desc = ev.description or ""
+        self._orig_desc = html_to_text(desc).strip() if "<" in desc else desc.strip()
+        self.desc.get_buffer().set_text(self._orig_desc)
+        if ev.meet:
+            self.meet.set_active(True)
+            self.meet.set_sensitive(False)
+            self.meet.set_label("has a Google Meet video call")
+        if ev.raw.get("recurringEventId"):
+            self.hint.set_text("a repeating event: changes apply to this occurrence only  ·  ctrl+enter save")
+        self.save_btn.set_tooltip_text("Save changes  (ctrl+enter)" + ("; guests are notified" if ev.guests else ""))
 
     # ── fields ──────────────────────────────────────────────────────────
     def _set_day(self, d):
@@ -179,12 +219,12 @@ class EventForm(Gtk.Window):
     def _times(self):
         if self.allday.get_active():
             s = datetime.combine(self.day, time()).astimezone()
-            return s, s + timedelta(days=1)
+            return s, s + timedelta(days=self.allday_days)
         a, b = parse_time(self.start.get_text()), parse_time(self.end.get_text())
         if not a or not b:
             return None
         s = datetime.combine(self.day, a).astimezone()
-        e = datetime.combine(self.day, b).astimezone()
+        e = datetime.combine(self.day + timedelta(days=self.span_days), b).astimezone()
         if e <= s:
             e += timedelta(days=1)  # ends after midnight
         return s, e
@@ -200,6 +240,11 @@ class EventForm(Gtk.Window):
 
         def done(res):
             busy, hidden = res
+            if self.event and not self.event.all_day:  # editing: its own slot isn't "busy"
+                ev = self.event
+                for who in list(busy):
+                    busy[who] = [b for b in busy[who] if not (b[0] >= ev.start and b[1] <= ev.end)] \
+                        if who.lower() == self.win.me.lower() else busy[who]
             self.busy, self.hidden, self.people = busy, hidden, people
             self._draw_strip()
             if self.hidden:
@@ -333,6 +378,9 @@ class EventForm(Gtk.Window):
         buf = self.desc.get_buffer()
         desc = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
         guests = self._guest_list()
+        if self.event:
+            self._save_edit(title, t, desc, guests)
+            return
         self.save_btn.set_sensitive(False)
         self.hint.remove_css_class("error")
         self.hint.set_text("saving…" + (" and inviting guests" if guests else ""))
@@ -350,4 +398,43 @@ class EventForm(Gtk.Window):
             self._say(f"couldn't save: {e}")
         self.win.cal.run(self.win.calendar.create, cal_id, title, t[0], t[1], self.allday.get_active(),
                          self.location.get_text().strip(), desc, guests, self.meet.get_active(),
+                         done=done, error=fail)
+
+    def _save_edit(self, title, t, desc, guests):
+        """Send only what changed."""
+        ev = self.event
+        changes = {}
+        if title != ev.summary:
+            changes["summary"] = title
+        allday = self.allday.get_active()
+        if allday != ev.all_day or t[0] != ev.start or t[1] != ev.end:
+            changes.update(start=t[0], end=t[1], all_day=allday)
+        loc = self.location.get_text().strip()
+        if loc != (ev.location or ""):
+            changes["location"] = loc
+        if desc != self._orig_desc:
+            changes["description"] = desc
+        if sorted(guests) != self._orig_guests:
+            changes["guests"] = guests
+        add_meet = self.meet.get_active() and not ev.meet
+        if not changes and not add_meet:
+            self.destroy()
+            return
+        notify = bool(ev.guests or guests)
+        self.save_btn.set_sensitive(False)
+        self.hint.remove_css_class("error")
+        self.hint.set_text("saving…" + (" and updating guests" if notify else ""))
+
+        def done(new):
+            self.win.flash(f"updated · {new.summary}" + (" · guests notified" if notify else ""))
+            if guests:
+                self.win.book.learn([("", g) for g in guests])
+            self.page.go_date(new.start.date())
+            self.win.refresh_next_up()
+            self.destroy()
+
+        def fail(e):
+            self.save_btn.set_sensitive(True)
+            self._say(f"couldn't save: {e}")
+        self.win.cal.run(lambda: self.win.calendar.update(ev, add_meet=add_meet, **changes),
                          done=done, error=fail)

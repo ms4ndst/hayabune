@@ -411,6 +411,16 @@ button.suggest-row.sel, button.pick-row.sel, button.suggest-row:hover, button.pi
 .suggest-addr {{ color: {P['muted']}; font-size: 9pt; }}
 button.more-btn {{ margin: 8px 14px 12px 14px; border: 1px dashed {P['border']}; color: {P['subtext']}; background: none; border-radius: 6px; }}
 button.more-btn:hover {{ border-color: {P['accent']}; color: {P['accent']}; }}
+.tabs {{ padding: 0 10px 6px 10px; border-bottom: 1px solid {rgba(P['surface0'], 0.7)}; }}
+button.tab {{ padding: 2px 8px; min-height: 0; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+  background: none; color: {P['subtext']}; font-size: 9.5pt; }}
+button.tab:hover {{ color: {P['text']}; }}
+button.tab.on {{ color: {P['accent']}; border-bottom-color: {P['accent']}; }}
+.tab-count {{ color: {P['on_accent']}; background-color: {P['accent']}; border-radius: 999px; padding: 0 5px; font-size: 8pt; }}
+list.threads row.checked {{ background-color: {rgba(P['accent'], 0.10)}; }}
+list.threads row.checked:selected {{ background-color: {rgba(P['accent'], 0.18)}; }}
+.t-check {{ color: {P['accent']}; font-size: 9pt; }}
+.day-col.drop-hover .fieldset, .month-cell.drop-hover {{ border-color: {P['accent']}; background-color: {rgba(P['accent'], 0.08)}; }}
 button.undo {{ padding: 0 10px; min-height: 0; border: 1px solid {P['accent']}; color: {P['accent']}; background: none; border-radius: 999px; font-size: 9pt; }}
 .attach-chip {{ background-color: {P['surface0']}; border-radius: 6px; padding: 2px 4px 2px 10px; color: {P['subtext']}; font-size: 9pt; }}
 

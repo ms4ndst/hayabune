@@ -1,8 +1,8 @@
 """Calendar: week (one bordered card per day, like the rice's popups), month and agenda."""
 import calendar as pycal
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
 from .gcal import week_start
 from .widgets import Fieldset, button, clear, hbox, label, vbox
@@ -24,6 +24,7 @@ class CalPage(Gtk.Box):
         self.month = date.today().replace(day=1)
         self.agenda_from = date.today()
         self._seq = 0
+        self._drag = {}          # drag key -> Event, for drag-to-reschedule
         self._build()
         GLib.timeout_add_seconds(60, self._tick)
 
@@ -184,6 +185,62 @@ class CalPage(Gtk.Box):
         from .eventform import EventForm
         EventForm(self.win, self, when).present()
 
+    def edit_event(self, e, pop=None):
+        from .eventform import EventForm
+        if pop:
+            pop.popdown()
+        EventForm(self.win, self, e.start, event=e).present()
+
+    def editable(self, e):
+        """Events you can change: on a calendar you can write to, organized by you."""
+        cal = next((c for c in self.cals if c.id == e.cal_id), None)
+        return bool(cal and cal.writable and (not e.organizer or e.organizer in (self.win.me, e.cal_id)))
+
+    # ── drag an event to another day ────────────────────────────────────
+    def _draggable(self, w, e):
+        if not self.editable(e):
+            return
+        key = f"{e.cal_id}\n{e.id}"
+        self._drag[key] = e
+        src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        src.connect("prepare", lambda _s, _x, _y: Gdk.ContentProvider.new_for_value(key))
+        src.connect("drag-begin", lambda s, _d: s.set_icon(Gtk.WidgetPaintable.new(w), 0, 0))
+        w.add_controller(src)
+
+    def _droppable(self, w, d):
+        t = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        t.connect("enter", lambda _t, _x, _y: (w.add_css_class("drop-hover"), Gdk.DragAction.MOVE)[1])
+        t.connect("leave", lambda _t: w.remove_css_class("drop-hover"))
+        t.connect("drop", lambda _t, key, _x, _y: (w.remove_css_class("drop-hover"), self._move_event(key, d))[1])
+        w.add_controller(t)
+
+    def _move_event(self, key, d):
+        """Same time, another day; z undoes it for a few seconds before Google hears of it."""
+        e = self._drag.get(key)
+        if not e:
+            return False
+        days = (d - e.start.date()).days
+        if not days:
+            return False
+        old = (e.start, e.end)
+        start = datetime.combine(e.start.date() + timedelta(days=days),
+                                 time() if e.all_day else e.start.time()).astimezone()
+        end = start + (e.end - e.start)
+        e.start, e.end = start, end
+        self.draw()
+
+        def run():
+            self.win.cal.run(self.win.calendar.update, e, None, start, end, e.all_day,
+                             done=lambda _r: self.win.refresh_next_up(),
+                             error=lambda err: (self.win.error(err), self.load()))
+
+        def undo():
+            e.start, e.end = old
+            self.draw()
+        note = " · guests notified" if e.guests else ""
+        self.win.defer(f"moved {e.summary} to {d:%a %d %b}{note} · z to undo", run, undo)
+        return True
+
     def focus_quick(self):
         self.quick.grab_focus()
 
@@ -193,6 +250,7 @@ class CalPage(Gtk.Box):
         return True
 
     def draw(self):
+        self._drag = {}
         {"month": self._draw_month, "agenda": self._draw_agenda}.get(self.mode, self._draw_week)()
 
     # ── drawing ─────────────────────────────────────────────────────────
@@ -296,6 +354,7 @@ class CalPage(Gtk.Box):
                     more.set_halign(Gtk.Align.START)
                     more.connect("clicked", lambda _b, d=d: self._open_week(d))
                     cell.append(more)
+                self._droppable(cell, d)
                 grid.attach(cell, c, r, 1, 1)
         self.sc.set_child(vbox(6, heads, grid))
 
@@ -314,6 +373,7 @@ class CalPage(Gtk.Box):
         t = "" if e.all_day else (f"{e.start:%H:%M} " if e.start >= day_start else "… ")
         b.set_child(label(t + (e.summary or "(no title)"), ellipsize=True, xalign=0))
         b.connect("clicked", lambda btn: self._popover(btn, e))
+        self._draggable(b, e)
         return b
 
     def _draw_agenda(self):
@@ -376,6 +436,7 @@ class CalPage(Gtk.Box):
             elif d < today:
                 wrap.add_css_class("past")
             wrap.append(fs)
+            self._droppable(wrap, d)
             day_start = datetime.combine(d, datetime.min.time()).astimezone()
             day_end = day_start + timedelta(days=1)
             evs = [e for e in self.events if e.start < day_end and e.end > day_start]
@@ -402,6 +463,7 @@ class CalPage(Gtk.Box):
         b.set_child(lb)
         b.add_css_class("bare")
         b.connect("clicked", lambda btn: self._popover(btn, e))
+        self._draggable(b, e)
         return b
 
     def _event(self, e, day_start):
@@ -423,6 +485,8 @@ class CalPage(Gtk.Box):
         box.append(title)
         b.set_child(box)
         b.connect("clicked", lambda btn: self._popover(btn, e))
+        self._draggable(b, e)
+        b.set_tooltip_text("Drag to another day to move it" if self.editable(e) else None)
         return b
 
     # ── event details ───────────────────────────────────────────────────
@@ -468,10 +532,13 @@ class CalPage(Gtk.Box):
                            self._rsvp, e, st, pop)
                 rs.append(b)
             box.append(rs)
-        if cal and cal.writable and (not e.organizer or e.organizer == self.win.me or e.organizer == e.cal_id):
-            dl = button("  delete", "Delete event (guests are notified)", "danger", self._delete, e, pop)
-            dl.set_halign(Gtk.Align.END)
-            box.append(dl)
+        if self.editable(e):
+            ed = hbox(6)
+            ed.set_halign(Gtk.Align.END)
+            ed.set_margin_top(4)
+            ed.append(button("\uf044  edit", "Change time, title, guests…", "outlined", self.edit_event, e, pop))
+            ed.append(button("\uf1f8  delete", "Delete event (guests are notified)", "danger", self._delete, e, pop))
+            box.append(ed)
         pop.set_child(box)
         pop.popup()
 

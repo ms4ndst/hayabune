@@ -24,6 +24,14 @@ imaplib._MAXLINE = 50_000_000
 IMAP_HOST = "imap.gmail.com"
 SMTP_HOST = "smtp.gmail.com"
 LIST_LIMIT = 150
+# Gmail's inbox tabs; IMAP shows them all in INBOX, X-GM-RAW "category:x" picks one
+CATEGORIES = ("primary", "social", "promotions", "updates", "forums")
+# "category:primary" misses mail Gmail never sorted; Primary is what no other tab has
+PRIMARY_RAW = "-category:social -category:promotions -category:updates -category:forums"
+
+
+def category_raw(c):
+    return PRIMARY_RAW if c == "primary" else f"category:{c}"
 PAGE = 100
 
 HEADER_FIELDS = "FROM TO CC SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING"
@@ -190,6 +198,7 @@ class Message:
     unread: bool = False
     starred: bool = False
     invite: dict = None  # parsed text/calendar REQUEST, if the mail is an invitation
+    unsubscribe: dict = None  # {"http", "mailto", "one_click"} from List-Unsubscribe
 
     @property
     def body_text(self):
@@ -316,6 +325,32 @@ def _snippet(header_bytes, text_bytes):
         return ""
 
 
+def _unsubscribe(msg):
+    """How a mailing list says to leave it (RFC 2369 List-Unsubscribe, RFC 8058
+    one-click POST), or None."""
+    raw = str(msg.get("List-Unsubscribe", "") or "")
+    links = [re.sub(r"\s+", "", l) for l in re.findall(r"<([^>]+)>", raw)]
+    https = next((l for l in links if l.lower().startswith("https://")), None)
+    http = https or next((l for l in links if l.lower().startswith("http://")), None)
+    mailto = next((l for l in links if l.lower().startswith("mailto:")), None)
+    if not (http or mailto):
+        return None
+    post = str(msg.get("List-Unsubscribe-Post", "") or "").lower().replace(" ", "")
+    return {"http": http, "mailto": mailto,
+            "one_click": bool(https) and "list-unsubscribe=one-click" in post}
+
+
+def unsubscribe_one_click(url):
+    """RFC 8058: one POST to the list's https link, no cookies, no browser."""
+    import urllib.request
+    req = urllib.request.Request(url, data=b"List-Unsubscribe=One-Click", method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "Hayabune mail client"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        if not 200 <= r.status < 300:
+            raise RuntimeError(f"the list answered {r.status}")
+    return True
+
+
 def parse_full(uid, raw, flags=()):
     msg = email.message_from_bytes(raw, policy=policy.default)
     html, text, atts, inline = "", "", [], {}
@@ -364,6 +399,7 @@ def parse_full(uid, raw, flags=()):
         date=_date(msg), references=(msg["References"] or "").strip(),
         html=html or "", text=text or "", attachments=atts, inline=inline,
         unread="\\Seen" not in flags, starred="\\Flagged" in flags, invite=invite,
+        unsubscribe=_unsubscribe(msg),
     )
 
 
@@ -495,11 +531,29 @@ class Gmail:
                     snippet=_snippet(hb, tb), has_att=has_att))
         return out
 
-    def list_view(self, view, limit=LIST_LIMIT, query=None, before=None):
+    def _raw_search(self, M, raw, *criteria):
+        """UID SEARCH with Gmail search syntax in the selected mailbox."""
+        M.literal = raw.encode("utf-8")
+        typ, data = M.uid("SEARCH", "CHARSET", "UTF-8", *criteria, "X-GM-RAW")
+        return [int(x) for x in (data[0] or b"").split()] if typ == "OK" else []
+
+    def _unselect(self, M):
+        if self.selected and "UNSELECT" in self.caps:  # (never CLOSE: it can expunge)
+            try:
+                M.unselect()
+            except imaplib.IMAP4.error:
+                pass
+            self.selected = None
+
+    def list_view(self, view, limit=LIST_LIMIT, query=None, before=None, category=None):
         """Threads for a mailbox view or a Gmail search ("from:x has:attachment").
-        With before=<uid>, the next page of older messages."""
+        With before=<uid>, the next page of older messages; with category, one
+        inbox tab (primary, promotions, ...)."""
         def run(M):
-            if query:
+            if view == "inbox" and category and not query:
+                self._select(M, "INBOX", readonly=True)
+                data = [" ".join(map(str, self._raw_search(M, category_raw(category)))).encode()]
+            elif query:
                 self._select(M, self.folders.get("\\All", "INBOX"), readonly=True)
                 M.literal = query.encode("utf-8")
                 typ, data = M.uid("SEARCH", "CHARSET", "UTF-8", "X-GM-RAW")
@@ -525,12 +579,7 @@ class Gmail:
             res = {}
             # STATUS on the mailbox this session has open can return stale
             # numbers (RFC 3501 6.3.10): leave it first, so the counts are Gmail's
-            if self.selected and "UNSELECT" in self.caps:  # (never CLOSE: it can expunge)
-                try:
-                    M.unselect()
-                except imaplib.IMAP4.error:
-                    pass
-                self.selected = None
+            self._unselect(M)
             for view in ("inbox", "spam", "drafts"):
                 name = self.folder_for(view)
                 if not name:
@@ -547,12 +596,30 @@ class Gmail:
             return res
         return self._call(run)
 
-    def new_since(self, uidnext):
-        """Summaries of INBOX messages with uid >= uidnext (for notifications)."""
+    def category_counts(self):
+        """{category: (conversations' messages, unread)} for the inbox tabs."""
         def run(M):
             self._select(M, "INBOX", readonly=True)
-            typ, data = M.uid("SEARCH", f"UID {uidnext}:*")
-            uids = [int(x) for x in (data[0] or b"").split() if int(x) >= uidnext]
+            out = {}
+            for c in CATEGORIES:
+                total = len(self._raw_search(M, category_raw(c)))
+                unread = len(self._raw_search(M, category_raw(c), "UNSEEN")) if total else 0
+                out[c] = (total, unread)
+            self._unselect(M)
+            return out
+        return self._call(run)
+
+    def new_since(self, uidnext, primary_only=False):
+        """Summaries of INBOX messages with uid >= uidnext (for notifications);
+        primary_only leaves out promotions, social, updates and forums."""
+        def run(M):
+            self._select(M, "INBOX", readonly=True)
+            if primary_only:
+                uids = self._raw_search(M, PRIMARY_RAW, f"UID {uidnext}:*")
+            else:
+                typ, data = M.uid("SEARCH", f"UID {uidnext}:*")
+                uids = [int(x) for x in (data[0] or b"").split()]
+            uids = [u for u in uids if u >= uidnext]
             return self._fetch_summaries(M, uids[-10:])
         return self._call(run)
 

@@ -1,5 +1,6 @@
 """Conversation list + reader."""
 import os
+import urllib.parse
 from datetime import datetime, timedelta
 
 import gi
@@ -9,6 +10,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
 
 from . import render  # noqa: E402
+from .gmail import CATEGORIES  # noqa: E402
 from .widgets import Fieldset, button, clear, hbox, label, vbox  # noqa: E402
 
 
@@ -26,19 +28,24 @@ def short_date(d):
 
 
 class ThreadRow(Gtk.ListBoxRow):
-    def __init__(self, thread, me):
+    def __init__(self, thread, me, checked=False):
         super().__init__()
         self.thread = thread
         self.me = me
+        self.checked = checked
         self.build()
 
     def build(self):
         t = self.thread
         (self.add_css_class if t.unread else self.remove_css_class)("unread")
+        (self.add_css_class if self.checked else self.remove_css_class)("checked")
         names = t.participants(self.me)
         who = ", ".join(names[:3]) + (" …" if len(names) > 3 else "")
         top = hbox(6)
-        dot = label("" if t.unread else " ", "t-dot")
+        if self.checked:
+            dot = label("\uf14a", "t-check")
+        else:
+            dot = label("" if t.unread else " ", "t-dot")
         dot.set_size_request(10, -1)
         top.append(dot)
         top.append(label(who, "t-from", ellipsize=True, hexpand=True))
@@ -76,6 +83,11 @@ class MailPage(Gtk.Paned):
         self.remaining = 0       # messages older than what's loaded
         self._loading_more = False
         self.rsvp = {}           # message index -> my response to its invite
+        self.category = None     # inbox tab (primary, promotions, ...) when Gmail sorts mail into tabs
+        self._tab_cats = []
+        self.checked = {}        # thrid -> Thread: conversations picked with x / ctrl+click
+        self._anchor = None      # row index of the last pick, for shift+click ranges
+        self._asleep = False     # reader web process freed while Hayabune runs hidden
         self._build()
 
     # ── layout ──────────────────────────────────────────────────────────
@@ -88,10 +100,17 @@ class MailPage(Gtk.Paned):
         head.append(self.title)
         head.append(self.meta)
         left.append(head)
+        self.tabs = hbox(2, cls="tabs")
+        self.tabs.set_visible(False)
+        left.append(self.tabs)
         self.list = Gtk.ListBox()
         self.list.add_css_class("threads")
         self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.list.connect("row-selected", self._on_row_selected)
+        pick = Gtk.GestureClick()
+        pick.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        pick.connect("pressed", self._list_click)
+        self.list.add_controller(pick)
         self.list.set_placeholder(self._placeholder())
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -126,6 +145,9 @@ class MailPage(Gtk.Paned):
         self.chips = hbox(6)
         self.chips.set_hexpand(True)
         acts.append(self.chips)
+        self.btn_unsub = button("unsubscribe", "Leave this mailing list", "pill", self.unsubscribe)
+        self.btn_unsub.set_visible(False)
+        acts.append(self.btn_unsub)
         self.btn_images = button("  show images", "Load remote images in this conversation",
                                  "pill", self.toggle_images)
         self.btn_images.set_visible(False)
@@ -208,9 +230,66 @@ class MailPage(Gtk.Paned):
     # ── loading ─────────────────────────────────────────────────────────
     def show_view(self, view, query=None, title=None):
         self.view, self.query = view, query
+        self.checked = {}
+        self._anchor = None
+        self.category = "primary" if view == "inbox" and not query and self.win.tabs_on() else None
         self.title.set_text((title or view).upper())
         self.meta.set_text("")
+        self.update_tabs(reload=False)
         self.load(keep_selection=False)
+
+    # ── inbox tabs (Gmail categories) ───────────────────────────────────
+    def update_tabs(self, reload=True):
+        """Show the tabs Gmail sorts the inbox into, with unread counts. Called
+        when counts arrive and when the setting changes."""
+        clear(self.tabs)
+        show = self.view == "inbox" and not self.query and self.win.tabs_on()
+        self.tabs.set_visible(show)
+        if not show:
+            self._tab_cats = []
+            if self.category is not None:
+                self.category = None
+                if reload:
+                    self.load(quiet=True)
+            return
+        if self.category is None:
+            self.category = "primary"
+            if reload:
+                self.load(quiet=True)
+        always = self.win.settings.get("inbox_tabs", "auto") == "on"
+        self._tab_cats = []
+        for c in CATEGORIES:
+            total, unread = self.win.categories.get(c, (0, 0))
+            if c != "primary" and not total and not always and c != self.category:
+                continue
+            self._tab_cats.append(c)
+            b = button(c, f"{c.title()}  ([ / ] switch tabs)", "tab" + (" on" if c == self.category else ""),
+                       self.set_category, c)
+            if unread:
+                b.set_child(hbox(6, label(c), label(str(unread), "tab-count")))
+            self.tabs.append(b)
+
+    def set_category(self, c):
+        if c == self.category:
+            return
+        self.category = c
+        self.checked = {}
+        self.update_tabs(reload=False)
+        self.load(keep_selection=False)
+
+    def cycle_tab(self, delta):
+        if not self._tab_cats or self.category not in self._tab_cats:
+            return False
+        i = (self._tab_cats.index(self.category) + delta) % len(self._tab_cats)
+        self.set_category(self._tab_cats[i])
+        return True
+
+    def counts_unread(self):
+        """Does this list feed the inbox unread count? With tabs that's Primary only, like Gmail."""
+        return self.view == "inbox" and not self.query and self.category in (None, "primary")
+
+    def _cache_key(self):
+        return self.view if self.category in (None, "primary") else f"{self.view}-{self.category}"
 
     def load(self, keep_selection=True, quiet=False):
         self._load_seq += 1
@@ -222,7 +301,7 @@ class MailPage(Gtk.Paned):
             self.set_threads([], None)
             self.ph_label.set_text("loading…")
             self.close_reader()
-            cached = self.win.cache_get(self.view) if not self.query else None
+            cached = self.win.cache_get(self._cache_key()) if not self.query else None
             if cached:
                 self.set_threads(cached, None)
 
@@ -236,13 +315,16 @@ class MailPage(Gtk.Paned):
             self.ph_label.set_text("nothing here  ·  inbox zero " if self.view == "inbox" and not self.query
                                    else "no conversations")
             if not self.query:
-                self.win.cache_put(self.view, res["threads"])
+                self.win.cache_put(self._cache_key(), res["threads"])
             self.win.synced()
-        self.win.imap.run(self.win.mail.list_view, self.view, 150, self.query, done=done)
+        self.win.imap.run(self.win.mail.list_view, self.view, 150, self.query, None, self.category, done=done)
 
     def _update_more(self):
         n = len(self.threads)
-        self.meta.set_text(f"{n} conversations" + (f" · {self.remaining} older msgs" if self.remaining else ""))
+        if self.checked:
+            self.meta.set_text(f"{len(self.checked)} selected  ·  esc clears")
+        else:
+            self.meta.set_text(f"{n} conversations" + (f" · {self.remaining} older msgs" if self.remaining else ""))
         self.more.set_visible(bool(self.remaining))
         self.more.set_label("loading older…" if self._loading_more else f"\uf107  load older  ·  {self.remaining} left")
 
@@ -265,7 +347,7 @@ class MailPage(Gtk.Paned):
             self._loading_more = False
             self._update_more()
             self.win.error(e)
-        self.win.imap.run(self.win.mail.list_view, self.view, 100, self.query, self.oldest,
+        self.win.imap.run(self.win.mail.list_view, self.view, 100, self.query, self.oldest, self.category,
                           done=done, error=fail)
 
     def merge(self, summaries):
@@ -296,8 +378,9 @@ class MailPage(Gtk.Paned):
         self._suppress = True
         clear(self.list)
         sel = None
+        self.checked = {t.thrid: t for t in threads if t.thrid in self.checked}  # picks survive a sync
         for t in threads:
-            row = ThreadRow(t, self.win.me)
+            row = ThreadRow(t, self.win.me, checked=t.thrid in self.checked)
             self.list.append(row)
             if keep and t.thrid == keep:
                 sel = row
@@ -338,7 +421,7 @@ class MailPage(Gtk.Paned):
                 row = self.row_for(thread.thrid)
                 if row and was_unread:
                     row.build()
-                    self.win.bump_unread(-1 if self.view == "inbox" else 0)
+                    self.win.bump_unread(-1 if self.counts_unread() else 0)
             if not msgs:
                 self.reader_stack.set_visible_child_name("empty")
                 return
@@ -346,6 +429,7 @@ class MailPage(Gtk.Paned):
             self.show_images = remote and self._images_allowed(msgs)
             self.btn_images.set_visible(remote)
             self._update_image_buttons()
+            self._update_unsub()
             self.rsvp = {}
             invites = [(i, m.invite) for i, m in enumerate(msgs) if m.invite]
             if invites and getattr(self.win, "calendar", None):
@@ -398,6 +482,8 @@ class MailPage(Gtk.Paned):
         (self.btn_star.add_css_class if t.starred else self.btn_star.remove_css_class)("yellow")
 
     def _render(self):
+        if self._asleep:
+            return  # wake() renders when the window is back
         html = render.thread_html(self.messages, self.win.palette, self.show_images, self.win.me,
                                   rsvp=self.rsvp)
         self.web.load_html(html, None)
@@ -490,6 +576,207 @@ class MailPage(Gtk.Paned):
         if nxt:
             self.list.select_row(nxt)
             nxt.grab_focus()
+
+    # ── picking several conversations ───────────────────────────────────
+    def _list_click(self, gesture, _n, _x, y):
+        state = gesture.get_current_event_state()
+        ctrl = state & Gdk.ModifierType.CONTROL_MASK
+        shift = state & Gdk.ModifierType.SHIFT_MASK
+        if not (ctrl or shift):
+            return
+        row = self.list.get_row_at_y(int(y))
+        if not row:
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)  # pick it, don't open it
+        if shift and self._anchor is not None:
+            a, b = sorted((self._anchor, row.get_index()))
+            for i in range(a, b + 1):
+                self.set_checked(self.list.get_row_at_index(i), True)
+        else:
+            self.toggle_check(row)
+
+    def set_checked(self, row, on):
+        if row is None or row.checked == on:
+            return
+        row.checked = on
+        if on:
+            self.checked[row.thread.thrid] = row.thread
+        else:
+            self.checked.pop(row.thread.thrid, None)
+        row.build()
+        self._update_more()
+
+    def toggle_check(self, row=None):
+        row = row or self.list.get_selected_row()
+        if row:
+            self.set_checked(row, not row.checked)
+            self._anchor = row.get_index()
+
+    def check_all(self):
+        i = 0
+        while (row := self.list.get_row_at_index(i)) is not None:
+            self.set_checked(row, True)
+            i += 1
+
+    def clear_checks(self):
+        for thrid in list(self.checked):
+            row = self.row_for(thrid)
+            if row:
+                self.set_checked(row, False)
+        self.checked = {}
+        self._update_more()
+
+    def checked_threads(self):
+        """The picked conversations, in list order."""
+        out, i = [], 0
+        while (row := self.list.get_row_at_index(i)) is not None:
+            if row.checked:
+                out.append(row.thread)
+            i += 1
+        return out
+
+    def remove_threads(self, threads):
+        """Take several conversations out of the list; returns [(index, thread)] for undo."""
+        ids = {t.thrid for t in threads}
+        removed, i = [], 0
+        cur = self.current.thrid if self.current else None
+        self._suppress = True
+        while (row := self.list.get_row_at_index(i)) is not None:
+            if row.thread.thrid in ids:
+                removed.append((i + len(removed), row.thread))
+                self.list.remove(row)
+            else:
+                i += 1
+        self.threads = [t for t in self.threads if t.thrid not in ids]
+        for t in threads:
+            self.checked.pop(t.thrid, None)
+        self._suppress = False
+        if cur in ids:
+            first = removed[0][0] if removed else 0
+            nxt = self.list.get_row_at_index(first) or self.list.get_row_at_index(first - 1)
+            if nxt:
+                self.list.select_row(nxt)
+            else:
+                self.close_reader()
+        self._update_more()
+        return removed
+
+    def restore_many(self, removed):
+        for idx, t in sorted(removed, key=lambda x: x[0]):
+            if self.row_for(t.thrid):
+                continue
+            self.threads.insert(min(idx, len(self.threads)), t)
+            row = ThreadRow(t, self.win.me)
+            self.list.insert(row, idx)
+            if len(removed) == 1:
+                self.list.select_row(row)  # undo of a single conversation reopens it
+        self._update_more()
+
+    # ── running hidden ──────────────────────────────────────────────────
+    def sleep(self):
+        """Hayabune went to the background: free the reader's web process (~100 MB)."""
+        if not self._asleep:
+            self._asleep = True
+            self.web.terminate_web_process()
+
+    def wake(self):
+        if self._asleep:
+            self._asleep = False
+            if self.messages:
+                self._render()
+
+    # ── unsubscribe (List-Unsubscribe) ──────────────────────────────────
+    def _unsub_message(self):
+        me = self.win.me.lower()
+        return next((m for m in reversed(self.messages)
+                     if m.unsubscribe and (m.from_email or "").lower() != me), None)
+
+    def _update_unsub(self):
+        m = self._unsub_message()
+        show = m is not None and self.view != "spam"  # in spam it only confirms your address
+        self.btn_unsub.set_visible(show)
+        if show:
+            done = m.from_email.lower() in self.win.settings.get("unsubscribed", [])
+            self.btn_unsub.set_label("\uf00c  unsubscribed" if done else "unsubscribe")
+            self.btn_unsub.set_sensitive(not done)
+
+    def unsubscribe(self):
+        m = self._unsub_message()
+        if not m:
+            return
+        u = m.unsubscribe
+        who = m.from_name or m.from_email
+        if u["one_click"]:
+            how = "one_click"
+            detail = (f"Hayabune asks {urllib.parse.urlparse(u['http']).hostname} to take you off this list. "
+                      "Nothing opens in your browser.")
+        elif u["mailto"]:
+            how = "mailto"
+            detail = (f"Hayabune sends an unsubscribe email to {urllib.parse.urlparse(u['mailto']).path} "
+                      "from your account.")
+        else:
+            how = "http"
+            detail = (f"The sender's unsubscribe page opens in your browser "
+                      f"({urllib.parse.urlparse(u['http']).hostname}). You may need to confirm there.")
+        d = Gtk.AlertDialog()
+        d.set_message(f"Unsubscribe from {who}?")
+        d.set_detail(detail)
+        d.set_buttons(["Cancel", "Unsubscribe"] + (["Unsubscribe and archive"] if self.view == "inbox" else []))
+        d.set_cancel_button(0)
+        d.set_default_button(1)
+        thread = self.current
+
+        def chosen(dialog, res):
+            try:
+                i = dialog.choose_finish(res)
+            except GLib.Error:
+                return
+            if i == 0:
+                return
+            self._do_unsubscribe(m, how)
+            if i == 2 and self.current is thread:
+                self.win.act("archive")
+        d.choose(self.win, None, chosen)
+
+    def _do_unsubscribe(self, m, how):
+        u, sender = m.unsubscribe, m.from_email.lower()
+
+        def ok(_r=None):
+            st = self.win.settings
+            st["unsubscribed"] = sorted(set(st.get("unsubscribed", [])) | {sender})
+            self.win.save_settings()
+            self.win.flash(f"unsubscribed from {m.from_name or sender}")
+            self._update_unsub()
+
+        if how == "http":
+            Gtk.UriLauncher.new(u["http"]).launch(self.win, None, None, None)
+            self.win.flash("finish unsubscribing in your browser")
+            return
+        if how == "one_click":
+            def fail(e):
+                if u["mailto"]:
+                    self._do_unsubscribe(m, "mailto")  # the list's other way out
+                else:
+                    self.win.error(f"unsubscribe didn't go through ({e}); try the link in the mail")
+            if self.win.opts.demo:
+                ok()
+                return
+            from .gmail import unsubscribe_one_click
+            self.win.cal.run(unsubscribe_one_click, u["http"], done=ok, error=fail)
+            return
+        from email.message import EmailMessage
+        from email.utils import formataddr, formatdate, make_msgid
+        p = urllib.parse.urlparse(u["mailto"])
+        qs = urllib.parse.parse_qs(p.query)
+        msg = EmailMessage()
+        msg["From"] = formataddr((self.win.account_name or "", self.win.me))
+        msg["To"] = urllib.parse.unquote(p.path)
+        msg["Subject"] = qs.get("subject", ["unsubscribe"])[0]
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain=self.win.me.split("@")[-1])
+        msg.set_content(qs.get("body", ["unsubscribe"])[0])
+        self.win.smtp.run(self.win.mail.send, msg, done=ok,
+                          error=lambda e: self.win.error(f"unsubscribe email failed: {e}"))
 
     def restore(self, thread, idx):
         """Undo: put a removed conversation back where it was and select it."""

@@ -186,6 +186,42 @@ class GCal:
                   {"sendUpdates": "all"}, {"attendees": attendees})
         return True
 
+    def update(self, ev, summary=None, start=None, end=None, all_day=None, location=None,
+               description=None, guests=None, add_meet=False):
+        """Change an event; only the fields given are sent (PATCH). Guests are
+        notified when the event has any. A recurring event's instance changes
+        only that occurrence."""
+        body = {}
+        for k, v in (("summary", summary), ("location", location), ("description", description)):
+            if v is not None:
+                body[k] = v
+        if start is not None:
+            # PATCH merges into start/end: clear the other form, or Google sees both
+            if all_day:
+                body["start"] = {"date": start.date().isoformat(), "dateTime": None}
+                body["end"] = {"date": end.date().isoformat(), "dateTime": None}
+            else:
+                body["start"] = {"dateTime": start.isoformat(), "date": None}
+                body["end"] = {"dateTime": end.isoformat(), "date": None}
+        if guests is not None:
+            old = {(a.get("email") or "").lower(): a for a in ev.attendees}
+            att = [dict(a) for a in ev.attendees if a.get("self") or a.get("organizer") or a.get("resource")]
+            have = {(a.get("email") or "").lower() for a in att}
+            for g in guests:
+                g = g.lower()
+                if g not in have:
+                    att.append(dict(old[g]) if g in old else {"email": g})  # keeps their reply
+                    have.add(g)
+            body["attendees"] = att
+        params = {"sendUpdates": "all" if (ev.guests or guests) else "none"}
+        if add_meet:
+            import uuid
+            body["conferenceData"] = {"createRequest": {
+                "requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
+            params["conferenceDataVersion"] = 1
+        return _event(ev.cal_id, self._req(
+            "PATCH", f"/calendars/{urllib.parse.quote(ev.cal_id, safe='')}/events/{ev.id}", params, body))
+
     def delete(self, ev):
         self._req("DELETE", f"/calendars/{urllib.parse.quote(ev.cal_id, safe='')}/events/{ev.id}",
                   {"sendUpdates": "all"})
