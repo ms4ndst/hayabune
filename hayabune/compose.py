@@ -75,15 +75,33 @@ class Compose(Gtk.Window):
         self._draw_atts()
 
         foot = hbox(8)
-        self.hint = label("ctrl+enter send  ·  ctrl+s save draft  ·  ctrl+. emoji  ·  esc close",
+        self.hint = label("ctrl+enter send  ·  ctrl+shift+enter later  ·  ctrl+s draft  ·  esc close",
                           "hints", hexpand=True)
         foot.append(self.hint)
         foot.append(button("  attach", "Attach files", "outlined", self._attach))
         foot.append(button("discard", None, "danger", self.close))
+        self.later_btn = button("\uf017  later", "Send later  (ctrl+shift+enter)", "outlined", self.send_later)
+        foot.append(self.later_btn)
         self.send_btn = button("  send", "Send  (ctrl+enter)", "primary", self.send)
         foot.append(self.send_btn)
         root.append(foot)
-        self.set_child(root)
+
+        # drag files in to attach them: a drop layer over everything (the
+        # editor would otherwise take the drop), shown only while files are dragged
+        self.drop_zone = vbox(0, label("\uf0c6  drop to attach"), cls="drop-zone")
+        self.drop_zone.get_first_child().set_vexpand(True)
+        self.drop_zone.set_visible(False)
+        dt = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        dt.connect("drop", self._dropped)
+        self.drop_zone.add_controller(dt)
+        over = Gtk.Overlay()
+        over.set_child(root)
+        over.add_overlay(self.drop_zone)
+        motion = Gtk.DropControllerMotion()
+        motion.connect("enter", self._drag_enter)
+        motion.connect("leave", lambda *_: self.drop_zone.set_visible(False))
+        self.add_controller(motion)
+        self.set_child(over)
 
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -128,7 +146,10 @@ class Compose(Gtk.Window):
     def _key(self, _c, keyval, _code, state):
         ctrl = state & Gdk.ModifierType.CONTROL_MASK
         if ctrl and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.send()
+            if state & Gdk.ModifierType.SHIFT_MASK:
+                self.send_later()
+            else:
+                self.send()
             return True
         if ctrl and keyval == Gdk.KEY_s:
             self.save_draft()
@@ -149,18 +170,34 @@ class Compose(Gtk.Window):
                 files = dialog.open_multiple_finish(res)
             except GLib.Error:
                 return
-            for i in range(files.get_n_items()):
-                path = files.get_item(i).get_path()
-                try:
-                    with open(path, "rb") as fh:
-                        data = fh.read()
-                except OSError as e:
-                    self._say(str(e), "error")
-                    continue
-                ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
-                self.attachments.append((os.path.basename(path), ctype, data))
-            self._draw_atts()
+            self._add_files([files.get_item(i).get_path() for i in range(files.get_n_items())])
         d.open_multiple(self, None, picked)
+
+    def _add_files(self, paths):
+        for path in paths:
+            if not path or not os.path.isfile(path):
+                if path:
+                    self._say(f"{os.path.basename(path)}: only files can be attached", "error")
+                continue
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError as e:
+                self._say(str(e), "error")
+                continue
+            ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            self.attachments.append((os.path.basename(path), ctype, data))
+        self._draw_atts()
+
+    def _drag_enter(self, motion, *_):
+        drop = motion.get_drop()
+        if drop and drop.get_formats().contain_gtype(Gdk.FileList):
+            self.drop_zone.set_visible(True)
+
+    def _dropped(self, _target, value, _x, _y):
+        self.drop_zone.set_visible(False)
+        self._add_files([f.get_path() for f in value.get_files()])
+        return True
 
     def _draw_atts(self):
         clear(self.att_box)
@@ -209,6 +246,45 @@ class Compose(Gtk.Window):
             [self.to.get_text(), self.cc.get_text(), self.bcc.get_text()]) if a])
         self.set_visible(False)  # hidden, not gone: undo brings it back as it was
         self.win.send_with_undo(self, msg)
+
+    # ── send later: saved as a Gmail draft, sent by Hayabune at the time ──
+    def send_later(self):
+        from .snooze import SnoozeMenu, send_choices
+        if not self.sending:
+            SnoozeMenu(self.later_btn, self._schedule, title="SEND LATER", times=send_choices(),
+                       ok="schedule").popup()
+
+    def _schedule(self, when):
+        if self.sending:
+            return
+        self.sending = True
+        self.send_btn.set_sensitive(False)
+        self.later_btn.set_sensitive(False)
+        self.editor.get_html(lambda html: self._schedule_html(html, when))
+
+    def _schedule_html(self, html, when):
+        msg, rcpts = self._build(html)
+
+        def again(text):
+            self.sending = False
+            self.send_btn.set_sensitive(True)
+            self.later_btn.set_sensitive(True)
+            self._say(text, "error")
+        if not rcpts:
+            again("add at least one recipient")
+            self.to.grab_focus()
+            return
+        from email.utils import getaddresses
+        self.win.book.learn([(n, a) for n, a in getaddresses(
+            [self.to.get_text(), self.cc.get_text(), self.bcc.get_text()]) if a])
+        self._say("scheduling…")
+
+        def saved(_r):
+            self.win.scheduled_saved(msg, when)
+            self.done = True
+            self.destroy()
+        self.win.imap.run(self.win.mail.save_draft, msg.as_bytes(), done=saved,
+                          error=lambda e: again(f"could not schedule: {e}"))
 
     def unsend(self, error=None):
         """Undo (or a failed send): show the message again, ready to edit."""

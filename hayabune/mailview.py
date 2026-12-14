@@ -28,6 +28,17 @@ def short_date(d):
     return d.strftime("%Y-%m-%d")
 
 
+def _fetch_with_thumbnails(get_thread, *args):
+    """On the worker: the conversation, with image thumbnails made here, not
+    while the reader draws (big photos would make opening it stutter)."""
+    from .preview import thumbnail
+    msgs = get_thread(*args)
+    for m in msgs:
+        for a in m.attachments[:12]:
+            thumbnail(a)
+    return msgs
+
+
 class ThreadRow(Gtk.ListBoxRow):
     def __init__(self, thread, me, checked=False, wakes=None):
         super().__init__()
@@ -242,6 +253,8 @@ class MailPage(Gtk.Paned):
         self.checked = {}
         self._anchor = None
         self.category = "primary" if view == "inbox" and not query and self.win.tabs_on() else None
+        self.btn_snooze.set_tooltip_text({SNOOZE_LABEL: "Back to the inbox now  (b)",
+                                          "scheduled": "Don't send: keep as a draft  (b)"}.get(view, "Snooze  (b)"))
         self.title.set_text((title or view).upper())
         self.meta.set_text("")
         self.update_tabs(reload=False)
@@ -333,7 +346,8 @@ class MailPage(Gtk.Paned):
             if not self.query:
                 self.win.cache_put(self._cache_key(), res["threads"])
             self.win.synced()
-        self.win.imap.run(self.win.mail.list_view, self.view, 150, self.query, None, self.category, done=done)
+        view = "drafts" if self.view == "scheduled" else self.view  # Scheduled: the drafts waiting to go
+        self.win.imap.run(self.win.mail.list_view, view, 150, self.query, None, self.category, done=done)
 
     def _update_more(self):
         n = len(self.threads)
@@ -390,6 +404,8 @@ class MailPage(Gtk.Paned):
         self._suppress = False
 
     def set_threads(self, threads, keep):
+        if self.view == "scheduled":
+            threads = [t for t in threads if self.win.scheduled.until(t)]
         if self.view == "inbox" and not self.query:
             threads = self.win.snoozes.order(threads)  # back from snooze: on top
         self.threads = threads
@@ -399,7 +415,8 @@ class MailPage(Gtk.Paned):
         self.checked = {t.thrid: t for t in threads if t.thrid in self.checked}  # picks survive a sync
         for t in threads:
             row = ThreadRow(t, self.win.me, checked=t.thrid in self.checked,
-                            wakes=self.win.snoozes.until(t.thrid) if self.view == SNOOZE_LABEL else None)
+                            wakes=self.win.snoozes.until(t.thrid) if self.view == SNOOZE_LABEL
+                            else self.win.scheduled.until(t) if self.view == "scheduled" else None)
             self.list.append(row)
             if keep and t.thrid == keep:
                 sel = row
@@ -468,7 +485,7 @@ class MailPage(Gtk.Paned):
             self.reader_stack.set_visible_child_name("reader")
         mark = self.win.settings.get("mark_read", "open") == "open"
         was_unread = thread.unread  # before the fetch: it may flip the flags
-        self.win.imap.run(self.win.mail.get_thread, thread.thrid, self.folder, mark, done=done,
+        self.win.imap.run(_fetch_with_thumbnails, self.win.mail.get_thread, thread.thrid, self.folder, mark, done=done,
                           error=lambda e: (self.win.error(e), self.reader_stack.set_visible_child_name("empty")))
 
     def _lookup_invites(self, invites, seq):
@@ -567,7 +584,7 @@ class MailPage(Gtk.Paned):
         decision.ignore()
         if uri.startswith("hayabune-att:"):
             i, j = (int(x) for x in uri.split(":", 1)[1].split("/"))
-            self.save_attachment(self.messages[i].attachments[j])
+            self.preview_attachment(i, j)
         elif uri.startswith("hayabune-rsvp:"):
             status, i = uri.split(":", 1)[1].split("/")
             self.answer_invite(int(i), status)
@@ -579,6 +596,15 @@ class MailPage(Gtk.Paned):
         elif uri.startswith(("http:", "https:")):
             Gtk.UriLauncher.new(uri).launch(self.win, None, None, None)
         return True
+
+    def preview_attachment(self, i, j):
+        """Every attachment of the conversation, newest message first like the reader; this one shown."""
+        from .preview import Preview
+        order = [(mi, aj) for mi in reversed(range(len(self.messages)))
+                 for aj in range(len(self.messages[mi].attachments))]
+        atts = [self.messages[mi].attachments[aj] for mi, aj in order]
+        self.preview = Preview(self.win, atts, order.index((i, j)), self.save_attachment)
+        self.preview.present()
 
     def save_attachment(self, att):
         d = Gtk.FileDialog()

@@ -422,6 +422,14 @@ list.threads row.checked:selected {{ background-color: {rgba(P['accent'], 0.18)}
 .t-check {{ color: {P['accent']}; font-size: 9pt; }}
 .day-col.drop-hover .fieldset, .month-cell.drop-hover {{ border-color: {P['accent']}; background-color: {rgba(P['accent'], 0.08)}; }}
 button.undo {{ padding: 0 10px; min-height: 0; border: 1px solid {P['accent']}; color: {P['accent']}; background: none; border-radius: 999px; font-size: 9pt; }}
+window.preview {{ background-color: {P['base']}; }}
+.preview-head {{ padding: 8px 12px; background-color: {P['mantle']}; border-bottom: 1px solid {P['border']}; }}
+.preview-name {{ font-weight: bold; color: {P['text']}; }}
+.preview-paper {{ box-shadow: 0 2px 10px {rgba('#000000', 0.35)}; }}
+textview.preview-text, textview.preview-text text {{ background-color: {P['base']}; color: {P['text']}; padding: 16px; }}
+.preview-icon {{ font-size: 48pt; color: {P['muted']}; }}
+.drop-zone {{ background-color: {rgba(P['accent'], 0.12)}; border: 2px dashed {P['accent']}; border-radius: 10px; margin: 10px; }}
+.drop-zone label {{ color: {P['accent']}; font-size: 14pt; font-weight: bold; }}
 .attach-chip {{ background-color: {P['surface0']}; border-radius: 6px; padding: 2px 4px 2px 10px; color: {P['subtext']}; font-size: 9pt; }}
 
 /* ── help overlay ────────────────────────────────────────────── */

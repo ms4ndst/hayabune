@@ -128,11 +128,19 @@ def thread_html(messages, p, show_images=False, me="", rsvp=None):
             body = f'<pre class="plain">{linkify(m.text)}</pre>'
         atts = ""
         if m.attachments:
+            from .preview import thumbnail
+            thumbs = ""
+            for j, a in enumerate(m.attachments[:12]):
+                t = thumbnail(a)
+                if t:
+                    b64 = base64.b64encode(t).decode()
+                    thumbs += (f'<a class="thumb" href="hayabune-att:{i}/{j}" title="{html.escape(a.filename)}">'
+                               f'<img src="data:image/png;base64,{b64}" alt=""></a>')
             chips = "".join(
                 f'<a class="att" href="hayabune-att:{i}/{j}"> {html.escape(a.filename)}'
                 f' <span>{human_size(a.size)}</span></a>'
                 for j, a in enumerate(m.attachments))
-            atts = f'<div class="atts">{chips}</div>'
+            atts = (f'<div class="thumbs">{thumbs}</div>' if thumbs else "") + f'<div class="atts">{chips}</div>'
         star = '<span class="star"></span>' if m.starred else ""
         parts.append(f"""
 <details class="msg"{' open' if opened else ''} data-i="{i}">
@@ -180,6 +188,9 @@ pre.plain .quote{{color:{p['muted']}}}
 .atts{{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}}
 a.att{{border:1px solid {p['border']};border-radius:6px;padding:4px 10px;color:{p['subtext']};font-size:12px}}
 a.att span{{color:{p['muted']}}}
+.thumbs{{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}}
+a.thumb img{{display:block;max-height:140px;max-width:260px;border-radius:6px;border:1px solid {p['border']}}}
+a.thumb:hover img{{border-color:{p['accent']}}}
 a.att:hover{{border-color:{p['accent']};color:{p['accent']};text-decoration:none}}
 .invite{{border:1px solid {p['accent']};border-radius:6px;padding:10px 14px;margin:4px 0 12px 0;
  background:{p['mantle']};}}

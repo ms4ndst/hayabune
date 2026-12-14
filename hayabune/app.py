@@ -20,7 +20,7 @@ from .gmail import VIEWS, Summary, Thread  # noqa: E402
 from .mailview import MailPage  # noqa: E402
 from .sidebar import Sidebar  # noqa: E402
 from .widgets import button, hbox, label, vbox  # noqa: E402
-from .snooze import LABEL as SNOOZE_LABEL, Store as SnoozeStore  # noqa: E402
+from .snooze import LABEL as SNOOZE_LABEL, Scheduled, Store as SnoozeStore  # noqa: E402
 from .worker import Worker  # noqa: E402
 
 APP_ID = "dev.mgns.Hayabune"
@@ -41,7 +41,7 @@ HELP = [
     ("l / v", "labels / move to label"),
     ("x / ctrl+click", "pick conversations (shift+click a range, ctrl+a all, esc clears)"),
     ("[ / ]", "inbox tabs: previous / next"),
-    ("b", "snooze until later (in Snoozed: back to the inbox now)"),
+    ("b", "snooze until later (in Snoozed: back now; in Scheduled: don't send)"),
     ("z", "undo archive, trash, move, snooze or send (for a few seconds)"),
     ("shift+u / shift+i, ctrl+i", "mark unread / read"),
     ("r / a / f", "reply / reply all / forward"),
@@ -56,6 +56,7 @@ HELP = [
     ("n / shift+n", "calendar: quick add / new event form"),
     ("w / m / d", "calendar: week / month / agenda"),
     ("ctrl+enter", "compose: send"),
+    ("ctrl+shift+enter", "compose: send later"),
     ("ctrl+s", "compose: save draft"),
     (",", "settings (signature, theme, reminders)"),
     ("ctrl+. / ctrl+k", "compose: emoji / link"),
@@ -76,6 +77,7 @@ class Window(Gtk.ApplicationWindow):
         self._quitting = False
         self.categories = {}      # inbox category -> (total, unread), when Gmail sorts mail into tabs
         self.snoozes = SnoozeStore(CONFIG)
+        self.scheduled = Scheduled(CONFIG)
         self.imap = Worker("imap", self.error)
         self.poll = Worker("poll")
         self.smtp = Worker("smtp", self.error)
@@ -183,6 +185,9 @@ class Window(Gtk.ApplicationWindow):
         GLib.timeout_add_seconds(30, self._wake_snoozed)
         GLib.timeout_add_seconds(4, lambda: (self._wake_snoozed(), False)[1])  # catch up after a restart
         self._snooze_count()
+        self._sending_later = False
+        GLib.timeout_add_seconds(30, self._send_scheduled)
+        GLib.timeout_add_seconds(6, lambda: (self._send_scheduled(), False)[1])
         if not self.opts.demo:
             from .gmail import IdleWatcher
             # Gmail pushes inbox changes over IMAP IDLE; the 60 s poll stays as a fallback
@@ -585,12 +590,82 @@ class Window(Gtk.ApplicationWindow):
     # ── snooze ──────────────────────────────────────────────────────────
     def _snooze_count(self):
         self.sidebar.set_count("snoozed", len(self.snoozes.snoozed))
+        self.sidebar.set_count("scheduled", len(self.scheduled.items))
+
+    # ── send later ──────────────────────────────────────────────────────
+    def scheduled_saved(self, msg, when):
+        from .snooze import describe
+        self.scheduled.add(msg["Message-ID"].strip(), when, str(msg["Subject"] or ""), str(msg["To"] or ""))
+        self._snooze_count()
+        self.flash(f"will send {describe(when)} · it waits in Scheduled")
+        if self.mail_page.view in ("scheduled", "drafts"):
+            self.mail_page.load(quiet=True)
+
+    def cancel_scheduled(self, ts):
+        """In Scheduled: b keeps the message as a plain draft, unsent."""
+        for t in ts:
+            for m in t.messages:
+                self.scheduled.remove(m.msgid)
+        self.mail_page.remove_threads(ts)
+        self._snooze_count()
+        self.flash("won't be sent · it stays in Drafts")
+
+    def _send_scheduled(self):
+        """Send each message whose time has come (also those due while Hayabune was off)."""
+        due = self.scheduled.due()
+        if not due or self._sending_later or not hasattr(self, "mail_page"):
+            return True
+        self._sending_later = True
+        m = self.mail if self.opts.demo else self.mail_poll
+        from datetime import datetime
+
+        def run():
+            out = []
+            for msgid, info in due:
+                try:
+                    out.append((msgid, info, m.send_draft(msgid)))
+                except Exception:  # offline: the rest wait for the next try
+                    break
+            return out
+
+        def done(out):
+            from .snooze import describe
+            self._sending_later = False
+            now = datetime.now().astimezone()
+            for msgid, info, ok in out:
+                self.scheduled.remove(msgid)
+                subject = info.get("subject") or "(no subject)"
+                late = (now - datetime.fromisoformat(info["until"])).total_seconds() > 600
+                if ok:
+                    self.flash(f"sent: {subject}")
+                    if late:
+                        n = Gio.Notification.new("Sent late")
+                        n.set_body(f"{subject}\nwas due {describe(datetime.fromisoformat(info['until']))}, "
+                                   "while Hayabune wasn't running")
+                        n.set_icon(Gio.ThemedIcon.new("mail-send-symbolic"))
+                        self.app.send_notification(f"sent-{msgid}", n)
+                else:
+                    n = Gio.Notification.new("Not sent")
+                    n.set_body(f"{subject}\nits draft was edited or deleted in Gmail, so it stayed unsent")
+                    n.set_icon(Gio.ThemedIcon.new("dialog-warning-symbolic"))
+                    n.set_default_action("app.show")
+                    self.app.send_notification(f"unsent-{msgid}", n)
+            self._snooze_count()
+            if out and self.mail_page.view in ("scheduled", "drafts", "sent"):
+                self.mail_page.load(quiet=True)
+            if out:
+                self._poll()
+        self.poll.run(run, done=done, error=lambda e: setattr(self, "_sending_later", False))
+        return True
 
     def snooze_menu(self, ts):
         from .snooze import SnoozeMenu
         mp = self.mail_page
         if mp.view == SNOOZE_LABEL:
             self.unsnooze_now(ts)
+            return
+        if mp.view == "scheduled":
+            self.cancel_scheduled(ts)
             return
         anchor = mp.btn_snooze
         if not anchor.get_mapped():

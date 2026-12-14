@@ -746,6 +746,53 @@ class Gmail:
             return True
         return self._call(run)
 
+    def _draft_uids(self, M, msgid, readonly=True):
+        name = self.folders.get("\\Drafts")
+        if not name:
+            return []
+        self._select(M, name, readonly=readonly)
+        quoted = '"' + msgid.replace("\\", "\\\\").replace('"', '\\"') + '"'  # not a mailbox name: no UTF-7
+        typ, data = M.uid("SEARCH", "HEADER", "Message-ID", quoted)
+        return [int(x) for x in (data[0] or b"").split()]
+
+    def get_draft(self, msgid):
+        """The raw draft with this Message-ID, or None when it's gone (deleted,
+        sent, or edited elsewhere: an edit gives it a new Message-ID)."""
+        def run(M):
+            uids = self._draft_uids(M, msgid)
+            if not uids:
+                return None
+            typ, data = M.uid("FETCH", str(uids[-1]), "(BODY.PEEK[])")
+            return next((x[1] for x in data if isinstance(x, tuple)), None)
+        return self._call(run)
+
+    def delete_draft(self, msgid):
+        def run(M):
+            uids = self._draft_uids(M, msgid, readonly=False)
+            if uids:
+                M.uid("STORE", ",".join(map(str, uids)), "+FLAGS.SILENT", "(\\Deleted)")
+                M.expunge()
+            return bool(uids)
+        return self._call(run)
+
+    def send_draft(self, msgid):
+        """Send later: send the draft as it is in Gmail now, then remove it.
+        False when the draft is gone, so nothing is sent."""
+        from email.utils import make_msgid
+        raw = self.get_draft(msgid)
+        if raw is None:
+            return False
+        msg = email.message_from_bytes(raw, policy=policy.default)
+        # a Message-ID of its own: Gmail mustn't merge the sent copy with the draft
+        del msg["Message-ID"]
+        msg["Message-ID"] = make_msgid(domain=self.account.email.split("@")[-1])
+        self.send(msg)
+        try:
+            self.delete_draft(msgid)
+        except Exception:
+            pass  # sent; a leftover draft does no harm
+        return True
+
     def save_draft(self, msg_bytes):
         def run(M):
             name = self.folders.get("\\Drafts")

@@ -16,7 +16,7 @@ PY
 if ! deps_ok; then
   if command -v dnf >/dev/null 2>&1 && [ -f /etc/fedora-release ]; then
     echo "Installing dependencies..."
-    sudo dnf install -y python3-gobject gtk4 webkitgtk6.0 gnome-online-accounts gnome-control-center
+    sudo dnf install -y python3-gobject gtk4 webkitgtk6.0 poppler-glib gnome-online-accounts gnome-control-center
   fi
   if ! deps_ok; then
     echo "Missing dependencies: PyGObject with GTK 4, WebKitGTK 6.0 and GNOME Online Accounts (Goa 1.0)." >&2

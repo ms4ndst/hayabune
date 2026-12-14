@@ -73,10 +73,10 @@ need GNOME itself, only three small GNOME parts that run anywhere:
 
 | distribution | packages |
 |---|---|
-| Fedora | `sudo dnf install python3-gobject gtk4 webkitgtk6.0 gnome-online-accounts gnome-control-center gnome-keyring` |
-| Debian 13 / Ubuntu 24.04+ | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 gir1.2-goa-1.0 gnome-online-accounts gnome-control-center gnome-keyring` |
-| Arch | `sudo pacman -S python-gobject gtk4 webkitgtk-6.0 gnome-online-accounts gnome-control-center gnome-keyring` |
-| openSUSE | `sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-WebKit-6_0 typelib-1_0-Goa-1_0 gnome-online-accounts gnome-control-center gnome-keyring` |
+| Fedora | `sudo dnf install python3-gobject gtk4 webkitgtk6.0 poppler-glib gnome-online-accounts gnome-control-center gnome-keyring` |
+| Debian 13 / Ubuntu 24.04+ | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 gir1.2-poppler-0.18 gir1.2-goa-1.0 gnome-online-accounts gnome-control-center gnome-keyring` |
+| Arch | `sudo pacman -S python-gobject gtk4 webkitgtk-6.0 poppler-glib gnome-online-accounts gnome-control-center gnome-keyring` |
+| openSUSE | `sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-WebKit-6_0 typelib-1_0-Poppler-0_18 typelib-1_0-Goa-1_0 gnome-online-accounts gnome-control-center gnome-keyring` |
 
 `install.sh` does this for you on Fedora. Package names on other
 distributions can differ between releases; Hayabune is tested on Fedora.
@@ -208,6 +208,11 @@ in, and doesn't start at all with *when closed* set to *quit*.
   for this sender* trusts that sender for good. Links open in your browser.
 - Meeting invitations show a card with the time, place and organizer, and
   yes/maybe/no buttons that answer in Google Calendar.
+- Attachments: pictures show as thumbnails under the message. Click any
+  attachment to preview it in Hayabune: pictures, PDFs (page by page) and text
+  files, with `←` `→` through all of the conversation's attachments, `s` to
+  save and `o` to open it in its own app. Other files open in their app or
+  save from there.
 - Unsubscribe: newsletters get an *unsubscribe* button (from their
   List-Unsubscribe header). Most lists support one click: Hayabune tells the
   list directly, with no browser and no cookies. Otherwise it sends the list's
@@ -222,8 +227,16 @@ in, and doesn't start at all with *when closed* set to *quit*.
   go out as HTML with a plain-text alternative. Embedded images become inline
   attachments, so Gmail shows them.
 - Reply, reply all and forward quote the original with its formatting,
-  Gmail-style; forward keeps attachments. File attachments, and drafts saved to
-  Gmail. Closing a message you've written asks whether to keep it as a draft.
+  Gmail-style; forward keeps attachments. Attach files with *attach* or by
+  dragging them onto the message. Drafts are saved to Gmail, and closing a
+  message you've written asks whether to keep it as a draft.
+- Send later (`ctrl+shift+enter` or *later*): tomorrow morning, tomorrow
+  afternoon, Monday morning, or a date and time you pick. The message waits
+  as a draft in Gmail, so you see it on the web and your phone too, and
+  Hayabune sends it at that time (or at its next start, telling you it went
+  out late). *Scheduled* in the sidebar lists what's waiting; `b` there keeps a
+  message as a plain draft instead. Edit or delete the draft anywhere else and
+  it isn't sent: Hayabune tells you it stayed unsent.
 - Recipient autocomplete in To, Cc, Bcc and event guests. Hayabune learns from
   the people you write to and hear from, plus your Google Contacts.
 - Email signature (settings): format it, add a logo, or paste the signature you
@@ -251,8 +264,9 @@ in, and doesn't start at all with *when closed* set to *quit*.
 - The sidebar's *NEXT UP* card shows your next meeting, and a desktop
   notification comes a few minutes before each one, with a *Join Meet* button.
   When the linux-postinstall rice's calendar reminder daemon is running, it
-  already reminds of every calendar, so Hayabune leaves reminders to it unless
-  you pick a reminder time in Hayabune's settings.
+  already reminds of every calendar (click its reminder to join a Meet, Teams
+  or Zoom call), so Hayabune leaves reminders to it unless you pick a reminder
+  time in Hayabune's settings.
 
 ### Desktop
 
@@ -296,8 +310,9 @@ They're stored in `~/.config/hayabune/settings.json` (the theme in
 | `,` | settings | `ctrl+.` / `ctrl+k` | compose: emoji / link |
 | `x` / ctrl+click | pick conversations | `ctrl+a` / `esc` | pick all / clear |
 | `[` / `]` | inbox tabs | `ctrl+q` | quit |
-| `b` | snooze (in Snoozed: back now) | | |
+| `b` | snooze (Snoozed: back now; Scheduled: don't send) | | |
 | `ctrl+enter` | compose: send | `ctrl+s` | compose: save draft |
+| `ctrl+shift+enter` | compose: send later | `←` `→` `s` `o` | attachment preview: move, save, open |
 
 ## Theming
 
@@ -445,6 +460,8 @@ until Hayabune has run once.
 | `~/.config/hayabune/themes/` | theme files |
 | `~/.config/hayabune/settings.json` | settings, hidden calendars, trusted image senders, lists you left |
 | `~/.config/hayabune/snoozed.json` | snoozed conversations: when each comes back, and its subject |
+| `~/.config/hayabune/scheduled.json` | messages to send later: when, subject, recipients (the message itself stays in Gmail) |
+| `$XDG_RUNTIME_DIR/hayabune/open/` | attachments you opened in another app (readable only by you, gone at logout) |
 | `~/.cache/hayabune/` | inbox cache, address book, waybar status (readable only by you) |
 
 Nothing leaves your machine except the connections to Google, remote images
@@ -474,7 +491,8 @@ hayabune/
   recipients.py recipient field with suggestions
   mime.py       outgoing message: HTML + plain text, inline images
   labels.py     label / move-to picker
-  snooze.py     snooze times, menu and wake-ups
+  snooze.py     snooze and send-later times, menu, wake-ups
+  preview.py    attachment preview (pictures, PDFs, text) and thumbnails
   settings.py   settings window
   spell.py      spell-check languages (Hunspell dictionaries)
   sidebar.py    navigation, labels, next up

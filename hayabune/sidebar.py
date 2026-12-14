@@ -49,6 +49,8 @@ class Sidebar(Gtk.Box):
             self._add(self.nav, key, title, glyph)
             if key == "starred":
                 self._add(self.nav, "snoozed", "Snoozed", "\uf017")
+            if key == "sent":
+                self._add(self.nav, "scheduled", "Scheduled", "\uf1da")
         self.append(self._pad(self.nav))
 
         self.cal_nav = self._list()

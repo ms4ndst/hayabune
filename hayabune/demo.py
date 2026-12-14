@@ -39,6 +39,55 @@ def _category(s):
     return _CATEGORY.get(s.thrid, "primary")
 
 
+_ATTS = []
+
+
+def _demo_attachments():
+    """A night-street picture, a two-page PDF and a text file, made on the fly."""
+    if not _ATTS:
+        import io
+        import math
+
+        import cairo
+        w, h = 1600, 1000
+        img = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+        cr = cairo.Context(img)
+        g = cairo.LinearGradient(0, 0, 0, h)
+        g.add_color_stop_rgb(0, 0.05, 0.04, 0.12)
+        g.add_color_stop_rgb(1, 0.18, 0.06, 0.20)
+        cr.set_source(g)
+        cr.paint()
+        for k in range(40):  # neon signs
+            x, y = (k * 397) % w, 120 + (k * 211) % 700
+            cr.set_source_rgb(*((0.95, 0.35, 0.55), (0.3, 0.8, 0.95), (0.98, 0.75, 0.3))[k % 3])
+            cr.rectangle(x, y, 30 + (k * 13) % 60, 90 + (k * 29) % 160)
+            cr.fill()
+        cr.set_source_rgba(1, 1, 1, 0.15)
+        for k in range(12):
+            cr.arc(w / 2, h + 200, 300 + k * 60, math.pi, 2 * math.pi)
+            cr.stroke()
+        buf = io.BytesIO()
+        img.write_to_png(buf)
+        _ATTS.append(Attachment("chuo-dori-night.png", "image/png", buf.getvalue()))
+        pdf = io.BytesIO()
+        surf = cairo.PDFSurface(pdf, 595, 842)
+        cr = cairo.Context(surf)
+        for page, lines in enumerate((["Wallpaper set: notes", "", "1  Chuo-dori at night", "2  Ginza crossing",
+                                       "3  Akihabara rain"], ["Palette", "", "#1e1e2e  base", "#f38ba8  neon pink",
+                                                              "#89dceb  sky"])):
+            cr.select_font_face("sans-serif")
+            for n, t in enumerate(lines):
+                cr.set_font_size(26 if n == 0 else 15)
+                cr.move_to(60, 100 + n * 34)
+                cr.show_text(t)
+            cr.show_page()
+        surf.finish()
+        _ATTS.append(Attachment("wallpaper-notes.pdf", "application/pdf", pdf.getvalue()))
+        _ATTS.append(Attachment("palette.txt", "text/plain",
+                                b"base     #1e1e2e\nneon     #f38ba8\nsky      #89dceb\nlantern  #f9e2af\n"))
+    return list(_ATTS)
+
+
 class DemoMail:
     labels = ["Dev", "Linux", "Work", "Receipts", "Travel/Japan"]
 
@@ -66,6 +115,8 @@ class DemoMail:
             sums = [s for s in sums if _category(s) == category]
         if view == "starred":
             sums = [s for s in sums if s.starred]
+        elif view == "drafts":
+            sums = list(getattr(self, "drafts", []))
         elif view in ("sent", "drafts", "spam", "trash", "important"):
             sums = [s for s in sums if s.from_email == ME] if view == "sent" else []
         elif view == "Hayabune/Snoozed":
@@ -113,7 +164,7 @@ class DemoMail:
     def get_thread(self, thrid, folder_hint=None, mark_seen=True):
         out = []
         for s in sorted((s for s in self.sums if s.thrid == thrid), key=lambda s: s.date):
-            atts = [Attachment("chuo-dori-night.jpg", "image/jpeg", b"\0" * 2_400_000)] if s.has_att else []
+            atts = _demo_attachments() if s.has_att else []
             html = ""
             if s.thrid == "t5":
                 html = ("<div style='font-family:sans-serif'><h2 style='color:#294172'>Fedora 45 Beta</h2>"
@@ -184,6 +235,33 @@ class DemoMail:
         return True
 
     def save_draft(self, msg_bytes):
+        import email
+        from email import policy
+        m = email.message_from_bytes(msg_bytes, policy=policy.default)
+        self.drafts = getattr(self, "drafts", [])
+        self.raw = getattr(self, "raw", {})
+        uid = 500 + len(self.raw)
+        mid = (m["Message-ID"] or "").strip()
+        self.drafts.insert(0, Summary(uid=uid, thrid=f"d{uid}", msgid=mid, subject=str(m["Subject"] or ""),
+                                      from_name="You", from_email=ME, to=str(m["To"] or ""),
+                                      date=datetime.now().astimezone(), flags={"\\Seen", "\\Draft"}, labels=[],
+                                      snippet=m.get_body(("plain",)).get_content()[:80] if m.get_body(("plain",)) else ""))
+        self.raw[mid] = msg_bytes
+        return True
+
+    def get_draft(self, msgid):
+        return self.raw.get(msgid) if any(d.msgid == msgid for d in getattr(self, "drafts", [])) else None
+
+    def delete_draft(self, msgid):
+        n = len(getattr(self, "drafts", []))
+        self.drafts = [d for d in getattr(self, "drafts", []) if d.msgid != msgid]
+        return len(self.drafts) != n
+
+    def send_draft(self, msgid):
+        if self.get_draft(msgid) is None:
+            return False
+        self.sent_drafts = getattr(self, "sent_drafts", []) + [msgid]
+        self.delete_draft(msgid)
         return True
 
     def send(self, msg):
