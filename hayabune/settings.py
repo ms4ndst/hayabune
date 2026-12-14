@@ -60,6 +60,12 @@ class SettingsWindow(Gtk.Window):
         self.editor.get_html(lambda h: setattr(self, "_saved", h))  # baseline, once loaded
         GLib.timeout_add(250, lambda: (self.editor.focus(at_start=False), False)[1])
 
+    def destroy(self):
+        # free the editor's web process here: the "destroy" signal never
+        # comes, as signal handlers keep this window in a reference cycle
+        self.editor.release()
+        super().destroy()
+
     def _general(self):
         grid = Gtk.Grid(column_spacing=14, row_spacing=10)
         # theme: applies at once (config.toml is watched)

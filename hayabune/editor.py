@@ -48,6 +48,7 @@ class RichEditor(Gtk.Box):
         self.remote_images = remote_images
         self.placeholder = placeholder
         self._ready = False
+        self._released = False
         self._queue = []
         self.web = WebKit.WebView(network_session=WebKit.NetworkSession.new_ephemeral())
         s = self.web.get_settings()
@@ -63,6 +64,16 @@ class RichEditor(Gtk.Box):
         self.web.connect("load-changed", self._loaded)
         self.append(self.web)
         self.set_content(palette, html)
+
+    def release(self):
+        """End this editor's web process now. Called when its window is
+        destroyed: signal handlers keep the window in a reference cycle that
+        Python can't collect, so the 60-80 MB process would otherwise outlive it."""
+        if self._released:
+            return
+        self._released, self._ready = True, False
+        self._queue.clear()
+        self.web.terminate_web_process()
 
     # content
     def set_content(self, palette, html):
@@ -103,6 +114,8 @@ class RichEditor(Gtk.Box):
         return False
 
     def _js(self, js, cb=None):
+        if self._released:
+            return
         if not self._ready:
             self._queue.append((js, cb))
             return

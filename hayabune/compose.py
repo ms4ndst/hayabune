@@ -94,6 +94,12 @@ class Compose(Gtk.Window):
         self.editor.get_html(lambda h: setattr(self, "_baseline", h))  # runs once loaded
         GLib.timeout_add(250, self._initial_focus, bool(to))
 
+    def destroy(self):
+        # free the editor's web process here: the "destroy" signal never
+        # comes, as signal handlers keep this window in a reference cycle
+        self.editor.release()
+        super().destroy()
+
     def _initial_focus(self, has_to):
         if has_to:
             self.editor.focus(at_start=True)
