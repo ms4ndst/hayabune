@@ -11,8 +11,8 @@ A theme file holds plain color tokens; missing ones fall back to the default:
     base mantle surface overlay text subtext accent
     red green yellow blue magenta cyan
 
-The linux-postinstall niri rice writes themes/rice.toml from the active
-desktop theme on every switch (app-theme-sync.sh) and selects it. Hayabune
+The linux-postinstall niri and sway rices write themes/rice.toml from the active
+desktop theme on every switch (app-theme-sync.sh) and select it. Hayabune
 watches both files and recolors live. Standalone, nothing writes them and the
 built-in theme is used. HAYABUNE_THEME=<name> overrides the config.
 """
