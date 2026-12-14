@@ -14,7 +14,9 @@ from datetime import datetime
 
 from .textutil import human_size, linkify
 
-REMOTE_IMG = re.compile(r"""(<img[^>]+src\s*=\s*["']?https?:|url\(\s*["']?https?:)""", re.I)
+REMOTE_IMG = re.compile(r"""(<img[^>]+src\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//))""", re.I)
+# protocol-relative addresses (//host/x.png) would resolve against about:srcdoc
+PROTO_REL = re.compile(r"""((?:\bsrc|\bbackground|\bsrcset)\s*=\s*["']?|url\(\s*["']?)//(?=[\w.-])""", re.I)
 
 
 def has_remote_images(messages):
@@ -86,8 +88,8 @@ def thread_html(messages, p, show_images=False, me="", rsvp=None):
         cc = _people(m.cc)
         snippet = html.escape(" ".join(m.body_text.split())[:160])
         if m.html:
-            doc = _inline_cids(m)
-            style = (f"<base target=\"_blank\"><style>html{{background:{p['paper']};color:{p['ink']};}}"
+            doc = PROTO_REL.sub(r"\1https://", _inline_cids(m))
+            style = (f"<base target=\"_blank\"><meta name=\"referrer\" content=\"no-referrer\"><style>html{{background:{p['paper']};color:{p['ink']};}}"
                      "body{margin:0;padding:18px 20px;font-family:system-ui,sans-serif;"
                      "font-size:14px;line-height:1.5;overflow-wrap:anywhere;}"
                      "img{max-width:100%;height:auto;} table{max-width:100%!important;}</style>")
@@ -124,6 +126,7 @@ def thread_html(messages, p, show_images=False, me="", rsvp=None):
     font = '"JetBrainsMono Nerd Font","JetBrains Mono",monospace'
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp}">
+<meta name="referrer" content="no-referrer">
 <style>
 html,body{{background:{p['base']};color:{p['text']};}}
 body{{margin:0;padding:6px 18px 60px 18px;font:13.5px/1.55 {font};}}

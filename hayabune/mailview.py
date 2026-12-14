@@ -130,6 +130,10 @@ class MailPage(Gtk.Paned):
                                  "pill", self.toggle_images)
         self.btn_images.set_visible(False)
         acts.append(self.btn_images)
+        self.btn_trust = button("\uf00c  always for this sender", "Show remote images from this sender from now on",
+                                "pill", self.trust_sender)
+        self.btn_trust.set_visible(False)
+        acts.append(self.btn_trust)
         self.btn_star = button("", "Star  (s)", "icon", lambda: self.win.act("star"))
         for glyph, tip, cmd in (("", "Archive  (e)", "archive"),
                                 ("", "Trash  (#)", "trash"),
@@ -338,7 +342,10 @@ class MailPage(Gtk.Paned):
             if not msgs:
                 self.reader_stack.set_visible_child_name("empty")
                 return
-            self.btn_images.set_visible(render.has_remote_images(msgs))
+            remote = render.has_remote_images(msgs)
+            self.show_images = remote and self._images_allowed(msgs)
+            self.btn_images.set_visible(remote)
+            self._update_image_buttons()
             self.rsvp = {}
             invites = [(i, m.invite) for i, m in enumerate(msgs) if m.invite]
             if invites and getattr(self.win, "calendar", None):
@@ -393,9 +400,38 @@ class MailPage(Gtk.Paned):
                                   rsvp=self.rsvp)
         self.web.load_html(html, None)
 
+    def _senders(self, msgs):
+        me = self.win.me.lower()
+        return {m.from_email.lower() for m in msgs if m.from_email and m.from_email.lower() != me}
+
+    def _images_allowed(self, msgs):
+        """Remote images load by default (like Gmail), never in spam; with the
+        "ask" setting only for senders you've trusted."""
+        if self.view == "spam":
+            return False
+        st = self.win.settings
+        if st.get("remote_images", "always") == "always":
+            return True
+        senders = self._senders(msgs)
+        return bool(senders) and senders <= set(st.get("image_senders", []))
+
+    def _update_image_buttons(self):
+        self.btn_images.set_label("\uf070  hide images" if self.show_images else "\uf03e  show images")
+        ask = self.win.settings.get("remote_images", "always") != "always"
+        self.btn_trust.set_visible(ask and self.btn_images.get_visible() and not self.show_images
+                                   and self.view != "spam" and bool(self._senders(self.messages)))
+
     def toggle_images(self):
         self.show_images = not self.show_images
-        self.btn_images.set_label("  hide images" if self.show_images else "  show images")
+        self._update_image_buttons()
+        self._render()
+
+    def trust_sender(self):
+        st = self.win.settings
+        st["image_senders"] = sorted(set(st.get("image_senders", [])) | self._senders(self.messages))
+        self.win.save_settings()
+        self.show_images = True
+        self._update_image_buttons()
         self._render()
 
     def close_reader(self):

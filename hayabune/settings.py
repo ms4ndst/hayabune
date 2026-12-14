@@ -13,7 +13,7 @@ class SettingsWindow(Gtk.Window):
     def __init__(self, win):
         super().__init__(transient_for=win, title="Hayabune · settings")
         self.win = win
-        self.set_default_size(760, 680)
+        self.set_default_size(760, 720)
         bar = Gtk.HeaderBar()
         bar.set_title_widget(label("SETTINGS", "view-title"))
         self.set_titlebar(bar)
@@ -84,12 +84,20 @@ class SettingsWindow(Gtk.Window):
         grid.attach(label("reminders", "field-label"), 0, 1, 1, 1)
         grid.attach(rd, 1, 1, 1, 1)
         grid.attach(label("desktop notification before meetings, with a Join button", "muted"), 2, 1, 1, 1)
+        # remote images
+        self.img_opts = ["always", "ask"]
+        im = Gtk.DropDown.new_from_strings(["load automatically", "ask first"])
+        im.set_selected(1 if self.win.settings.get("remote_images", "always") == "ask" else 0)
+        im.connect("notify::selected", self._images_changed)
+        grid.attach(label("images", "field-label"), 0, 2, 1, 1)
+        grid.attach(im, 1, 2, 1, 1)
+        grid.attach(label("remote images in mail (never in spam; no cookies or referrer sent)", "muted"), 2, 2, 1, 1)
         # default mail app
         self.mailto_btn = button("make default", "Open mailto: links in Hayabune", "outlined", self._make_default)
         self.mailto_note = label("", "muted")
-        grid.attach(label("mail links", "field-label"), 0, 2, 1, 1)
-        grid.attach(self.mailto_btn, 1, 2, 1, 1)
-        grid.attach(self.mailto_note, 2, 2, 1, 1)
+        grid.attach(label("mail links", "field-label"), 0, 3, 1, 1)
+        grid.attach(self.mailto_btn, 1, 3, 1, 1)
+        grid.attach(self.mailto_note, 2, 3, 1, 1)
         self._check_default()
         return grid
 
@@ -97,6 +105,10 @@ class SettingsWindow(Gtk.Window):
         name = self.themes[dd.get_selected()]
         theme.set_selected(name)  # the theme watcher re-themes the app
         self.theme_note.set_text("follows your desktop" if name == "rice" else "")
+
+    def _images_changed(self, dd, _p):
+        self.win.settings["remote_images"] = self.img_opts[dd.get_selected()]
+        self.win.save_settings()
 
     def _remind_changed(self, dd, _p):
         self.win.settings["reminder_minutes"] = self.remind_opts[dd.get_selected()]

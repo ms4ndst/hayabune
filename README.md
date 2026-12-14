@@ -79,8 +79,10 @@ sway setups can install Hayabune for you (they ask at the start).
 - New-mail desktop notifications. The inbox loads instantly from a local cache
   (`~/.cache/hayabune`, readable only by you).
 - Safe HTML mail: each message renders in a sandboxed frame with scripts off.
-  Remote images (and tracking pixels) are blocked until you click *show images*.
-  Links open in your browser.
+  Remote images load automatically, like in Gmail, but never in spam, and
+  without cookies or a referrer. Prefer to block tracking pixels? Set *images*
+  to *ask first* in settings: then *show images* loads them once, and *always
+  for this sender* trusts that sender for good. Links open in your browser.
 - Calendar in three views: week (one bordered panel per day, a *now* marker),
   month and a 30-day agenda (`w` `m` `d`). Meet links, yes/maybe/no replies,
   delete, and natural-language quick add (`lunch with Mira friday 12:00`). A
