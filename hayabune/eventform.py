@@ -7,7 +7,7 @@ from email.utils import getaddresses
 from gi.repository import Gdk, GLib, Gtk
 
 from .recipients import RecipientEntry
-from .widgets import Fieldset, button, hbox, label, vbox
+from .widgets import Fieldset, FreeingWindow, button, hbox, label, vbox
 
 DAY_FROM, DAY_TO = 7, 19          # hours the availability strip shows
 WORK_FROM, WORK_TO = 8, 18        # hours "find a time" proposes slots in
@@ -46,7 +46,7 @@ def free_slot(busy_lists, day, minutes, not_before):
     return t if t + timedelta(minutes=minutes) <= end else None
 
 
-class EventForm(Gtk.Window):
+class EventForm(FreeingWindow):
     """New event, or with event= an existing one to change."""
 
     def __init__(self, win, page, when=None, event=None):

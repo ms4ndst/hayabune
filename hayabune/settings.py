@@ -6,10 +6,10 @@ from gi.repository import Gdk, GLib, Gtk
 from . import theme
 
 from .editor import FormatBar, RichEditor
-from .widgets import Fieldset, button, hbox, label, vbox
+from .widgets import Fieldset, FreeingWindow, button, hbox, label, vbox
 
 
-class SettingsWindow(Gtk.Window):
+class SettingsWindow(FreeingWindow):
     def __init__(self, win):
         super().__init__(transient_for=win, title="Hayabune · settings")
         self.win = win
@@ -61,10 +61,11 @@ class SettingsWindow(Gtk.Window):
         GLib.timeout_add(250, lambda: (self.editor.focus(at_start=False), False)[1])
 
     def destroy(self):
-        # free the editor's web process here: the "destroy" signal never
-        # comes, as signal handlers keep this window in a reference cycle
+        # end the editor's web process now; FreeingWindow then frees the rest
         self.editor.release()
         super().destroy()
+        if getattr(self.win, "_settings_win", None) is self:
+            self.win._settings_win = None
 
     def _general(self):
         grid = Gtk.Grid(column_spacing=14, row_spacing=10)

@@ -14,7 +14,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .textutil import human_size  # noqa: E402
-from .widgets import button, hbox, label, vbox  # noqa: E402
+from .widgets import FreeingWindow, button, hbox, label, vbox  # noqa: E402
 
 MAX_PDF_PAGES = 60
 MAX_TEXT = 1024 * 1024
@@ -69,7 +69,7 @@ def open_in_app(att, parent):
     Gtk.FileLauncher.new(Gio.File.new_for_path(path)).launch(parent, None, None, None)
 
 
-class Preview(Gtk.Window):
+class Preview(FreeingWindow):
     """One conversation's attachments, one at a time: ← → to move."""
 
     def __init__(self, win, atts, index, on_save):

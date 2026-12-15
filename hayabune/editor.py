@@ -59,21 +59,26 @@ class RichEditor(Gtk.Box):
         s.set_enable_page_cache(False)
         self.web.set_vexpand(True)
         self.web.set_hexpand(True)
-        self.web.connect("decide-policy", self._decide)
-        self.web.connect("context-menu", self._context_menu)
-        self.web.connect("load-changed", self._loaded)
+        self._handlers = [self.web.connect("decide-policy", self._decide),
+                          self.web.connect("context-menu", self._context_menu),
+                          self.web.connect("load-changed", self._loaded)]
         self.append(self.web)
         self.set_content(palette, html)
 
     def release(self):
-        """End this editor's web process now. Called when its window is
-        destroyed: signal handlers keep the window in a reference cycle that
-        Python can't collect, so the 60-80 MB process would otherwise outlive it."""
+        """End this editor's web process (60-80 MB) as its window closes,
+        rather than whenever WebKit gets round to it, and let go of the view's
+        handlers, which WebKit keeps past the window."""
         if self._released:
             return
         self._released, self._ready = True, False
         self._queue.clear()
         self.web.terminate_web_process()
+        # WebKit keeps the view referenced past its window; without these
+        # handlers it no longer holds the editor (and its window) in memory
+        for h in self._handlers:
+            self.web.disconnect(h)
+        self._handlers = []
 
     # content
     def set_content(self, palette, html):

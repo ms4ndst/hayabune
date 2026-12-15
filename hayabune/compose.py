@@ -9,7 +9,7 @@ from . import mime
 from .editor import FormatBar, RichEditor
 from .recipients import RecipientEntry
 from .textutil import human_size
-from .widgets import button, clear, hbox, label, vbox
+from .widgets import FreeingWindow, button, clear, hbox, label, vbox
 
 
 def signature_block(settings, kind):
@@ -23,7 +23,7 @@ def signature_block(settings, kind):
     return f'<div class="gmail_signature" data-smartmail="gmail_signature">-- <br>{sig}</div>'
 
 
-class Compose(Gtk.Window):
+class Compose(FreeingWindow):
     def __init__(self, win, to="", cc="", subject="", body_html="", quote_html="", in_reply_to="",
                  references="", attachments=None, title="new message", kind="new"):
         super().__init__(transient_for=win, title=f"Hayabune · {title}")
@@ -113,8 +113,7 @@ class Compose(Gtk.Window):
         GLib.timeout_add(250, self._initial_focus, bool(to))
 
     def destroy(self):
-        # free the editor's web process here: the "destroy" signal never
-        # comes, as signal handlers keep this window in a reference cycle
+        # end the editor's web process now; FreeingWindow then frees the rest
         self.editor.release()
         super().destroy()
 
