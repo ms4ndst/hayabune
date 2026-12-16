@@ -10,6 +10,8 @@ from .widgets import Fieldset, button, clear, hbox, label, vbox
 STATUS = {"accepted": (" going", "green"), "tentative": ("? maybe", "yellow"),
           "declined": (" declined", "red"), "needsAction": ("awaiting reply", "muted")}
 
+POP_CHARS = 48  # widest line in the event popover
+
 
 class CalPage(Gtk.Box):
     def __init__(self, win):
@@ -496,15 +498,15 @@ class CalPage(Gtk.Box):
         pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
         box = vbox(6)
         box.set_size_request(340, -1)
-        box.append(label(e.summary, "pop-title", wrap=True))
+        box.append(label(e.summary, "pop-title", wrap=True, max_chars=POP_CHARS))
         if e.all_day:
             days = (e.end - e.start).days
             when = f"{e.start:%A %d %B}" + (f" – {(e.end - timedelta(days=1)):%A %d %B}" if days > 1 else "") + " · all day"
         else:
             when = f"{e.start:%A %d %B · %H:%M} – {e.end:%H:%M}"
-        box.append(label("  " + when, "pop-meta", wrap=True))
+        box.append(label("  " + when, "pop-meta", wrap=True, max_chars=POP_CHARS))
         if e.location:
-            box.append(label("  " + e.location, "pop-meta", wrap=True))
+            box.append(label("  " + e.location, "pop-meta", wrap=True, max_chars=POP_CHARS))
         cal = next((c for c in self.cals if c.id == e.cal_id), None)
         if cal:
             box.append(label(f"  {cal.name}", f"pop-dim cal{self.color_index(e.cal_id)}"))
@@ -513,7 +515,7 @@ class CalPage(Gtk.Box):
             box.append(label(f"  {len(e.guests)} guests · {going} going", "pop-meta"))
         if e.description:
             from .textutil import html_to_text
-            d = label(html_to_text(e.description)[:400], "pop-dim", wrap=True)
+            d = label(html_to_text(e.description)[:400], "pop-dim", wrap=True, max_chars=POP_CHARS)
             d.set_margin_top(4)
             box.append(d)
         acts = hbox(6)

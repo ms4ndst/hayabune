@@ -2,7 +2,7 @@
 from gi.repository import GObject, Gtk, Pango
 
 
-def label(text="", cls=None, xalign=0.0, ellipsize=False, wrap=False, hexpand=False, markup=False):
+def label(text="", cls=None, xalign=0.0, ellipsize=False, wrap=False, hexpand=False, markup=False, max_chars=0):
     lb = Gtk.Label()
     if markup:
         lb.set_markup(text)
@@ -14,6 +14,8 @@ def label(text="", cls=None, xalign=0.0, ellipsize=False, wrap=False, hexpand=Fa
     if wrap:
         lb.set_wrap(True)
         lb.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if max_chars:  # without this a wrapping label still asks for its longest line
+        lb.set_max_width_chars(max_chars)
     if hexpand:
         lb.set_hexpand(True)
     for c in (cls or "").split():
