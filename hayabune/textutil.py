@@ -8,6 +8,16 @@ def squash(s):
     return re.sub(r"\s+", " ", s or "").strip()
 
 
+def show_addr(name, addr):
+    """'Name <addr>' for people to read and edit. email.utils.formataddr is for
+    mail headers: it turns "Sandström" into =?utf-8?q?Sandstr=C3=B6m?=."""
+    if not name:
+        return addr
+    if re.search(r'[][\\()<>@,:;".]', name):
+        name = '"' + re.sub(r'(["\\])', r"\\\1", name) + '"'
+    return f"{name} <{addr}>"
+
+
 class _Text(HTMLParser):
     BLOCK = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6",
              "blockquote", "table", "section", "article", "header", "footer"}

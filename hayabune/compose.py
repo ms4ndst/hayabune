@@ -8,7 +8,7 @@ from gi.repository import Gdk, GLib, Gtk
 from . import mime
 from .editor import FormatBar, RichEditor
 from .recipients import RecipientEntry
-from .textutil import human_size
+from .textutil import human_size, show_addr
 from .widgets import FreeingWindow, button, clear, hbox, label, vbox
 
 
@@ -39,7 +39,7 @@ class Compose(FreeingWindow):
         self.set_titlebar(bar)
 
         root = vbox(8, cls="compose")
-        frm = formataddr((win.account_name, win.me)) if win.account_name else win.me
+        frm = show_addr(win.account_name, win.me)
         root.append(self._row("from", label(frm, "muted", ellipsize=True)))
         self.to = RecipientEntry(win.book, to, "recipients, comma separated")
         root.append(self._row("to", self.to))

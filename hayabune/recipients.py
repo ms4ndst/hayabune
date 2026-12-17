@@ -1,8 +1,9 @@
 """Recipient field with address-book suggestions (comma-separated list)."""
-from email.utils import formataddr, getaddresses
+from email.utils import getaddresses
 
 from gi.repository import Gdk, GLib, Gtk
 
+from .textutil import show_addr
 from .widgets import clear, hbox, label, vbox
 
 
@@ -67,6 +68,7 @@ class RecipientEntry(Gtk.Entry):
             self.list.append(row)
         self.pop.set_size_request(max(self.get_width(), 360), -1)
         self.pop.popup()
+        self.pop.present()  # already open: popup() alone does not ask for the new size
 
     def _hide(self):
         self.pop.popdown()
@@ -77,7 +79,7 @@ class RecipientEntry(Gtk.Entry):
         text = self.get_text()
         _tok, cut = self._token()
         head = text[:cut + 1] if cut >= 0 else ""
-        new = (head + " " if head else "") + (formataddr((name, addr)) if name else addr) + ", "
+        new = (head + " " if head else "") + show_addr(name, addr) + ", "
         self._muted = True
         self.set_text(new.lstrip())
         self.set_position(-1)

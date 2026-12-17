@@ -337,6 +337,9 @@ list.threads row:selected {{ background-color: {P['surface0']}; border-left-colo
 .calrow label.dot {{ font-size: 11pt; }}
 .calrow label.name {{ color: {P['subtext']}; }}
 .calrow.off label.name {{ color: {P['muted']}; }}
+/* the popover node also covers the shadow's margin: a system theme that paints it
+   would draw a second, bigger box around the contents */
+popover, popover.background {{ background: none; border: none; box-shadow: none; padding: 0; }}
 popover > contents {{
   background-color: {P['mantle']}; color: {P['text']}; border: 1px solid {P['border']};
   border-radius: 8px; padding: 12px; box-shadow: 0 6px 24px rgba(0,0,0,0.35);
