@@ -1,6 +1,8 @@
 """Shared widgets: the rice's boxed "fieldset" panel and small helpers."""
 from gi.repository import GObject, Gtk, Pango
 
+from . import collect
+
 
 def label(text="", cls=None, xalign=0.0, ellipsize=False, wrap=False, hexpand=False, markup=False, max_chars=0):
     lb = Gtk.Label()
@@ -166,3 +168,4 @@ class FreeingWindow(Gtk.Window):
         for c in self.__dict__.pop("_own_controllers", []):  # keys, drag and drop: their handlers are ours too
             self.remove_controller(c)
         GObject.signal_handlers_destroy(self)  # e.g. our close-request handler, a method of this window
+        collect.soon()  # free it now the cycle is broken, on this thread (see collect.py)

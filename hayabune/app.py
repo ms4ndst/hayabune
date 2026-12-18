@@ -13,6 +13,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import account as goa  # noqa: E402
+from . import collect  # noqa: E402
 from . import theme  # noqa: E402
 from .calview import CalPage  # noqa: E402
 from .compose import Compose  # noqa: E402
@@ -1357,6 +1358,7 @@ def main(argv=None):
     ap.add_argument("uri", nargs="?", help="a mailto: link to compose")
     opts = ap.parse_args(argv)
     opts.compose = opts.uri if opts.uri and opts.uri.lower().startswith("mailto:") else None
+    collect.install()  # before any window exists: WebKit views must be freed on this thread
     app = App(opts)
     extra = ["--background"] if opts.background else []
     extra += ["--quit"] if opts.quit else []
